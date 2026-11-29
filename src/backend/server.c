@@ -1,0 +1,232 @@
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+#include "../socket.h"
+
+#define CLIENT_BUF 256
+
+#ifndef PORT
+    #define PORT 50995
+#endif
+
+struct client {
+    int fd;
+    char buf[CLIENT_BUF];
+    int buf_len;
+    struct in_addr ipaddr;
+    struct client *next;
+};
+
+static struct client *addclient(struct client *top, int fd, struct in_addr addr);
+static struct client *removeclient(struct client *top, int fd);
+static void broadcast(struct client *top, char *s, int size);
+int handleclient(struct client *p, struct client *top);
+
+
+int bindandlisten(void);
+
+int main(void) {
+    int clientfd, maxfd, nready;
+    struct client *p;
+    struct client *head = NULL;
+    socklen_t len;
+    struct sockaddr_in q;
+    struct timeval tv;
+    fd_set allset;
+    fd_set rset;
+
+    int i;
+
+    int listenfd = bindandlisten(); // sets up a listening socket
+
+    /*
+     * Initialize allset and add listenfd to the
+     * set of file descriptors passed into select
+     *
+     * allset is the set of all file descriptors that we are interested in.
+     * We add listenfd to this set so that select can monitor it for incoming
+     * connections.
+     *
+     * The reason we have this idea of allset is so that
+     * we can easily reset rset before each call to select.
+     * Remember, rset is modified after each call to select.
+     *
+     */
+    FD_ZERO(&allset);
+    FD_SET(listenfd, &allset);
+    maxfd = listenfd; // listenfd is the largest fd open at this point
+
+    while (1) {
+        rset = allset; // Reset rset to allset before each call to select
+
+        // Similar to rset, timeout is also modified by select,
+        // so we reset it each time before calling select.
+        tv.tv_sec = 10;
+        tv.tv_usec = 0;
+
+        nready = select(maxfd + 1, &rset, NULL, NULL, &tv);
+        if (nready == 0) {
+            printf("No response from clients in %ld seconds\n", tv.tv_sec);
+            continue;
+        }
+
+        if (nready == -1) {
+            perror("select");
+            continue; // continuing might be okay since select can return -1 if interrupted by a signal
+        }
+
+        /*
+         * select returns the number of file descriptors that are ready for I/O,
+         * but to know which ones are ready, we need to check rset by using FD_ISSET
+         * on each file descriptor we are interested in.
+         *
+         * If FD_ISSET returns true, then we can do what we want with that file descriptor.
+         */
+        if (FD_ISSET(listenfd, &rset)){ // FD_ISSET returns true if listenfd is ready
+            printf("a new client is connecting\n");
+            len = sizeof(q);
+            if ((clientfd = accept(listenfd, (struct sockaddr *)&q, &len)) < 0) {
+                perror("accept");
+                exit(1);
+            }
+
+            // Add the new client to the set of file descriptors to monitor
+            // and update maxfd if necessary. We MUST use this if-statement
+            // because clientfd could be any valid file descriptor, not just maxfd + 1,
+            // since we close file descriptors as clients disconnect.
+            FD_SET(clientfd, &allset);
+            if (clientfd > maxfd) {
+                maxfd = clientfd;
+            }
+            printf("connection from %s\n", inet_ntoa(q.sin_addr));
+            head = addclient(head, clientfd, q.sin_addr);
+        }
+
+        // Check the client file descriptors to see if they are ready for reading
+        for(i = 0; i <= maxfd; i++) {
+            if (FD_ISSET(i, &rset)) {
+                for (p = head; p != NULL; p = p->next) {
+                    if (p->fd == i) {
+                        int result = handleclient(p, head);
+
+						/* If result is < 0 then the client has closed */
+                        if (result == -1) {
+                            int tmp_fd = p->fd;
+                            head = removeclient(head, p->fd);
+                            FD_CLR(tmp_fd, &allset); // Clear the file descriptor from allset
+                            close(tmp_fd); // Remember to close the file descriptor!
+                            if(tmp_fd == maxfd) {
+                                maxfd -= 1;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int handleclient(struct client *p, struct client *top) {
+    char outbuf[512];
+
+    int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len);
+
+    if (bytes_read > 0) {
+        p->buf_len += bytes_read;
+        p->buf[p->buf_len] = '\0';
+        printf("Received %d bytes: %s", bytes_read, p->buf);
+
+        if(strstr(p->buf, "\r\n") != NULL) {
+            sprintf(outbuf, "%s says: %s", inet_ntoa(p->ipaddr), p->buf);
+            broadcast(top, outbuf, strlen(outbuf));
+            p->buf_len = 0;
+            p->buf[0] = '\0';
+        }
+        return 0;
+    } else if (bytes_read == 0) {
+        // socket is closed
+        printf("Disconnect from %s\n", inet_ntoa(p->ipaddr));
+        sprintf(outbuf, "Goodbye %s\r\n", inet_ntoa(p->ipaddr));
+        broadcast(top, outbuf, strlen(outbuf));
+        return -1;
+    } else { // shouldn't happen
+        perror("read");
+        return -1;
+    }
+}
+
+ /* bind and listen, abort on error
+  * returns FD of listening socket
+  */
+int bindandlisten(void) {
+    // Initialize a struct containing the address of this server.
+    struct sockaddr_in *self = init_server_addr(PORT);
+
+    // Print out information about this server
+    char host[MAX_HOSTNAME];
+    if ((gethostname(host, sizeof(host))) == -1) {
+        perror("gethostname");
+        exit(1);
+    }
+
+    //fprintf(stderr, "Server hostname: %s\n", host);
+    //fprintf(stderr, "Port: %d\n", PORT);
+
+    // Create an fd to listen to new connections.
+    return set_up_server_socket(self, 1);
+}
+
+static struct client *addclient(struct client *top, int fd, struct in_addr addr) {
+    struct client *p = malloc(sizeof(struct client));
+    if (!p) {
+        perror("malloc");
+        exit(1);
+    }
+
+    printf("Adding client %s\n", inet_ntoa(addr));
+
+    p->fd = fd;
+    p->buf_len = 0;
+    p->buf[0] = '\0';
+    p->ipaddr = addr;
+    p->next = top;
+    top = p;
+    return top;
+}
+
+static struct client *removeclient(struct client *top, int fd) {
+    struct client **p;
+
+    for (p = &top; *p && (*p)->fd != fd; p = &(*p)->next)
+        ;
+    // Now, p points to (1) top, or (2) a pointer to another client
+    // This avoids a special case for removing the head of the list
+    if (*p) {
+        struct client *t = (*p)->next;
+        printf("Removing client %d %s\n", fd, inet_ntoa((*p)->ipaddr));
+        free(*p);
+        *p = t;
+    } else {
+        fprintf(stderr, "Trying to remove fd %d, but I don't know about it\n",
+                 fd);
+    }
+    return top;
+}
+
+
+static void broadcast(struct client *top, char *s, int size) {
+    struct client *p;
+    for (p = top; p; p = p->next) {
+        write(p->fd, s, size);
+    }
+    /* should probably check write() return value and perhaps remove client */
+}
