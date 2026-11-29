@@ -26,14 +26,14 @@ int main(int argc, char **argv) {
 
     char *endptr = NULL;
     errno = 0;
-    long val = strtol(argv[1], &endptr, 10);
+    long val = strtol(argv[2], &endptr, 10);
 
     if (errno == ERANGE || val < 1 || val > 65535) {
         fprintf(stderr, "Error: Port must be between 1 and 65535.\n");
         return 1;
     }
     if (*endptr != '\0') {
-        fprintf(stderr, "Error: Invalid characters in port '%s'.\n", argv[1]);
+        fprintf(stderr, "Error: Invalid characters in port '%s'.\n", argv[2]);
         return 1;
     }
 
