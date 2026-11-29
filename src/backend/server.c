@@ -7,10 +7,13 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <errno.h>
 
 #include "../socket.h"
+#include "../http_parser.h"
 
-#define CLIENT_BUF 256
+// Assume that header does not contain more than CLIENT_BUF - 1 bytes
+#define CLIENT_BUF 4000
 
 #ifndef PORT
     #define PORT 50995
@@ -21,18 +24,51 @@ struct client {
     char buf[CLIENT_BUF];
     int buf_len;
     struct in_addr ipaddr;
-    struct client *next;
+    struct client *next; // Maintain a linked list of connected clients
+};
+
+enum BackendStatus {
+    HEALTHY,
+    SLOW,
+    UNHEALTHY,
+    APPLICATION_FAILURE
 };
 
 static struct client *addclient(struct client *top, int fd, struct in_addr addr);
 static struct client *removeclient(struct client *top, int fd);
-static void broadcast(struct client *top, char *s, int size);
-int handleclient(struct client *p, struct client *top);
+int handleclient(struct client *p);
 
 
 int bindandlisten(void);
 
-int main(void) {
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        fprintf(stderr, "Usage: %s <status>\n", argv[0]);
+        exit(1);
+    } 
+
+    enum BackendStatus status;
+    if (strcmp(argv[1], "HEALTHY") == 0) {
+        status = HEALTHY;
+    }
+    else if (strcmp(argv[1], "SLOW") == 0) {
+        status = SLOW;
+    }
+    
+    else if (strcmp(argv[1], "UNHEALTHY") == 0) {
+        status = UNHEALTHY;
+    }
+
+    else if (strcmp(argv[1], "APPLICATION_FAILURE") == 0){
+        status = APPLICATION_FAILURE;
+    }
+    
+    else {
+        fprintf(stderr, "Status must be one of the following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
+        exit(1);
+    }
+
+
     int clientfd, maxfd, nready;
     struct client *p;
     struct client *head = NULL;
@@ -78,8 +114,12 @@ int main(void) {
         }
 
         if (nready == -1) {
+            if (errno == EINTR) { // This is better because select can return -1 on interrupting syscall
+                continue;
+            }
+
             perror("select");
-            continue; // continuing might be okay since select can return -1 if interrupted by a signal
+            exit(1);
         }
 
         /*
@@ -114,7 +154,7 @@ int main(void) {
             if (FD_ISSET(i, &rset)) {
                 for (p = head; p != NULL; p = p->next) {
                     if (p->fd == i) {
-                        int result = handleclient(p, head);
+                        int result = handleclient(p);
 
 						/* If result is < 0 then the client has closed */
                         if (result == -1) {
@@ -135,10 +175,9 @@ int main(void) {
     return 0;
 }
 
-int handleclient(struct client *p, struct client *top) {
-    char outbuf[512];
-
-    int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len);
+int handleclient(struct client *p) {
+    char outbuf[4096];
+    int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len - 1);
 
     if (bytes_read > 0) {
         p->buf_len += bytes_read;
@@ -147,7 +186,7 @@ int handleclient(struct client *p, struct client *top) {
 
         if(strstr(p->buf, "\r\n") != NULL) {
             sprintf(outbuf, "%s says: %s", inet_ntoa(p->ipaddr), p->buf);
-            broadcast(top, outbuf, strlen(outbuf));
+            printf("%s\n", outbuf);
             p->buf_len = 0;
             p->buf[0] = '\0';
         }
@@ -156,7 +195,7 @@ int handleclient(struct client *p, struct client *top) {
         // socket is closed
         printf("Disconnect from %s\n", inet_ntoa(p->ipaddr));
         sprintf(outbuf, "Goodbye %s\r\n", inet_ntoa(p->ipaddr));
-        broadcast(top, outbuf, strlen(outbuf));
+        printf("%s\n", outbuf);
         return -1;
     } else { // shouldn't happen
         perror("read");
@@ -177,10 +216,6 @@ int bindandlisten(void) {
         perror("gethostname");
         exit(1);
     }
-
-    //fprintf(stderr, "Server hostname: %s\n", host);
-    //fprintf(stderr, "Port: %d\n", PORT);
-
     // Create an fd to listen to new connections.
     return set_up_server_socket(self, 1);
 }
@@ -220,13 +255,4 @@ static struct client *removeclient(struct client *top, int fd) {
                  fd);
     }
     return top;
-}
-
-
-static void broadcast(struct client *top, char *s, int size) {
-    struct client *p;
-    for (p = top; p; p = p->next) {
-        write(p->fd, s, size);
-    }
-    /* should probably check write() return value and perhaps remove client */
 }

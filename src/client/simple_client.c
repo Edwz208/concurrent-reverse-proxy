@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 
 #include "../socket.h"
+#include "../http_parser.h"
 
 #define ROUTE "/"
 #define MAX_BUFFER_SIZE 4096
@@ -103,20 +104,4 @@ int main(int argc, char **argv) {
     close(soc);
 
     return 0;
-}
-
-/*
- * Search the first n characters of buf for a network newline (\r\n).
- * Return one plus the index of the '\n' of the first network newline,
- * or -1 if no network newline is found. The return value is the index into buf
- * where the current line ends.
- * Definitely do not use strchr or other string functions to search here. (Why not?)
- */
-int find_network_newline(const char *buf, int n) {
-	for (int i = 0; i < n - 1; i++) {
-		if (buf[i] == '\r' && buf[i+1] == '\n') {
-			return i + 1 + 1;
-		}
-	}
-    return -1;
 }
