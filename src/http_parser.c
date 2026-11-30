@@ -27,18 +27,28 @@ int find_network_newline(const char *buf, int n) {
  * or -1 if no pair is found. 
  */
 int find_header_end(const char *buf, int n) {
+    if (buf == NULL) {
+        return -1;
+    }
     for (int i = 0; i < n - 3; i++) {
-        if (buf[i] == '\r' && buf[i + 1] && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
             return i + 4;
         }
     }
     return -1;
 }
 
+/*
+ * Updates HttpRequest request to contain the appropriate HTTP method, route, and version.
+ * Return -1 it doesn't match the correct version or methods available.
+ */
 int parse_request_line(const char *buf, HttpRequest *request) {
-    char method[16];
-    char route[256];
-    char version[16];
+    if (buf == NULL || request == NULL) {
+        return -1;
+    }
+    char method[sizeof(request->method)];
+    char route[sizeof(request->route)];
+    char version[sizeof(request->version)];
     int parsed = sscanf(buf, "%15s %255s %15s", method, route, version);
 
 
@@ -48,14 +58,35 @@ int parse_request_line(const char *buf, HttpRequest *request) {
     if (strcmp(version, "HTTP/1.1") != 0) {
         return -1;
     }
-    if (strcmp(method, "GET") != 0 || strcmp(method, "POST") != 0 
-        || strcmp(method, "DELETE") != 0 || strcmp(method, "UPDATE") != 0) {
+    if (strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0 
+        && strcmp(method, "DELETE") != 0 && strcmp(method, "UPDATE") != 0) {
         return -1;
     }
-    strcpy(request->host, HOST);
-    strcpy(request->method, method);
-    strcpy(request->route, route);
-    strcpy(request->version, version);
+    strncpy(request->host, HOST, sizeof(request->host) - 1);
+    request->host[sizeof(request->host) - 1] = '\0';
+    strncpy(request->method, method, sizeof(request->method) - 1);
+    request->method[sizeof(request->method) - 1] = '\0';
+    strncpy(request->route, route, sizeof(request->route) - 1);
+    request->route[sizeof(request->route) - 1] = '\0';
+    strncpy(request->version, version, sizeof(request->version) - 1);
+    request->version[sizeof(request->version) - 1] = '\0';
+
+    return 0;
+}
+
+/*
+ * Updates HttpResponse response to contain the appropriate HTTP status code, reason, and version.
+ * Return -1 it doesn't match the correct version or methods available.
+ */
+int parse_response_line(const char *buf, HttpResponse *response) {
+    if (buf == NULL || response == NULL) {
+        return -1;
+    }
+    int parsed = sscanf(buf, "%15s %d %63[^\r\n]",response->version, &response->status_code, response->reason);
+
+    if (parsed != 3) {
+        return -1;
+    }
 
     return 0;
 }

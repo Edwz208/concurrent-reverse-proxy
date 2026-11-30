@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
 
     int port = (int)val;
     int soc = connect_to_server(port, argv[1]);
-    if (soc == 1) {
+    if (soc < 0) {
         exit(1);
     }   
 
@@ -49,7 +49,8 @@ int main(int argc, char **argv) {
              "GET %s HTTP/1.1\r\n"
              "Host: %s\r\n"
              "Connection: close\r\n"
-             "\r\n",
+             "\r\n"
+             "BODY TEST",
              ROUTE, argv[1]);
 
     if (send(soc, request, strlen(request), 0) == -1) {
@@ -82,8 +83,7 @@ int main(int argc, char **argv) {
                 buffer[where-2] = '\0';
                 printf("%s\n", buffer);
                 inbuf -= where;
-                after = buffer + where;
-                memmove(buffer, after, inbuf);
+                memmove(buffer, buffer + where, inbuf);
             }
         }
         if (!header_flag) {

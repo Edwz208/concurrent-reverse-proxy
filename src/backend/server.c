@@ -19,10 +19,19 @@
     #define PORT 50995
 #endif
 
+enum RequestState {
+    READING_HEADERS,
+    READING_BODY
+};
+
 struct client {
     int fd;
     char buf[CLIENT_BUF];
+    char header_buf[CLIENT_BUF];
+    int header_buf_len;
     int buf_len;
+    enum RequestState state;
+    HttpRequest request;
     struct in_addr ipaddr;
     struct client *next; // Maintain a linked list of connected clients
 };
@@ -67,7 +76,7 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Status must be one of the following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
         exit(1);
     }
-
+    printf("Input flag: %d\n", status);
 
     int clientfd, maxfd, nready;
     struct client *p;
@@ -156,7 +165,7 @@ int main(int argc, char *argv[]) {
                     if (p->fd == i) {
                         int result = handleclient(p);
 
-						/* If result is < 0 then the client has closed */
+						/* If result is < 0 then the client has closed or invalid HTTP */
                         if (result == -1) {
                             int tmp_fd = p->fd;
                             head = removeclient(head, p->fd);
@@ -182,15 +191,43 @@ int handleclient(struct client *p) {
     if (bytes_read > 0) {
         p->buf_len += bytes_read;
         p->buf[p->buf_len] = '\0';
-        printf("Received %d bytes: %s", bytes_read, p->buf);
+        // printf("Received %d bytes: %s", bytes_read, p->buf);
 
-        if(strstr(p->buf, "\r\n") != NULL) {
-            sprintf(outbuf, "%s says: %s", inet_ntoa(p->ipaddr), p->buf);
-            printf("%s\n", outbuf);
-            p->buf_len = 0;
-            p->buf[0] = '\0';
+        if (strstr(p->buf, "\r\n\r\n") != NULL && p->state == READING_HEADERS) {
+            p->state = READING_BODY;
+            printf("------HEADER--------\n");
+            int after = find_header_end(p->buf, p->buf_len);
+            memmove(p->header_buf, p->buf, after);
+            p->header_buf[after] = '\0';
+            if (parse_request_line(p->header_buf, &(p->request)) < 0) {
+                return -1;
+            }
+            int body_bytes_left = p->buf_len - after;
+            memmove(p->buf, p->buf + after, body_bytes_left);
+
+            p->buf_len = body_bytes_left;
+            p->buf[p->buf_len] = '\0';
+            printf("%s\n", p->header_buf);
+            printf("------BODY--------\n");
         }
-        return 0;
+        if (p->state == READING_BODY) {
+            printf("%s\n", p->buf);
+            char response[512];
+            snprintf(response, sizeof(response), 
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/plain\r\n"
+                "Content-Length: 13\r\n"
+                "Connection: close\r\n"
+                "\r\n"
+                "<html></html>"
+            );
+
+            if (send(p->fd, response, strlen(response), 0) == -1) {
+                perror("send");
+                return -1 ;
+            }
+        }
+        return -1;
     } else if (bytes_read == 0) {
         // socket is closed
         printf("Disconnect from %s\n", inet_ntoa(p->ipaddr));
@@ -207,15 +244,10 @@ int handleclient(struct client *p) {
   * returns FD of listening socket
   */
 int bindandlisten(void) {
-    // Initialize a struct containing the address of this server.
+    // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
+    // with this computer on the port defined.
     struct sockaddr_in *self = init_server_addr(PORT);
 
-    // Print out information about this server
-    char host[MAX_HOSTNAME];
-    if ((gethostname(host, sizeof(host))) == -1) {
-        perror("gethostname");
-        exit(1);
-    }
     // Create an fd to listen to new connections.
     return set_up_server_socket(self, 1);
 }
@@ -228,7 +260,7 @@ static struct client *addclient(struct client *top, int fd, struct in_addr addr)
     }
 
     printf("Adding client %s\n", inet_ntoa(addr));
-
+    p->state = READING_HEADERS;
     p->fd = fd;
     p->buf_len = 0;
     p->buf[0] = '\0';
