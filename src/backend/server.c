@@ -43,12 +43,12 @@ enum BackendStatus {
     APPLICATION_FAILURE
 };
 
-static struct client *addclient(struct client *top, int fd, struct in_addr addr);
-static struct client *removeclient(struct client *top, int fd);
-int handleclient(struct client *p);
+static struct client *add_client(struct client *top, int fd, struct in_addr addr);
+static struct client *remove_client(struct client *top, int fd);
+int handle_client(struct client *p);
 
 
-int bindandlisten(void);
+int bind_and_listen(void);
 
 int main(int argc, char *argv[]) {
     if (argc != 2) {
@@ -89,7 +89,7 @@ int main(int argc, char *argv[]) {
 
     int i;
 
-    int listenfd = bindandlisten(); // sets up a listening socket
+    int listenfd = bind_and_listen(); // sets up a listening socket
 
     /*
      * Initialize allset and add listenfd to the
@@ -155,7 +155,7 @@ int main(int argc, char *argv[]) {
                 maxfd = clientfd;
             }
             printf("connection from %s\n", inet_ntoa(q.sin_addr));
-            head = addclient(head, clientfd, q.sin_addr);
+            head = add_client(head, clientfd, q.sin_addr);
         }
 
         // Check the client file descriptors to see if they are ready for reading
@@ -163,12 +163,12 @@ int main(int argc, char *argv[]) {
             if (FD_ISSET(i, &rset)) {
                 for (p = head; p != NULL; p = p->next) {
                     if (p->fd == i) {
-                        int result = handleclient(p);
+                        int result = handle_client(p);
 
 						/* If result is < 0 then the client has closed or invalid HTTP */
                         if (result == -1) {
                             int tmp_fd = p->fd;
-                            head = removeclient(head, p->fd);
+                            head = remove_client(head, p->fd);
                             FD_CLR(tmp_fd, &allset); // Clear the file descriptor from allset
                             close(tmp_fd); // Remember to close the file descriptor!
                             if(tmp_fd == maxfd) {
@@ -184,7 +184,7 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
-int handleclient(struct client *p) {
+int handle_client(struct client *p) {
     char outbuf[4096];
     int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len - 1);
 
@@ -243,7 +243,7 @@ int handleclient(struct client *p) {
  /* bind and listen, abort on error
   * returns FD of listening socket
   */
-int bindandlisten(void) {
+int bind_and_listen(void) {
     // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
     // with this computer on the port defined.
     struct sockaddr_in *self = init_server_addr(PORT);
@@ -252,7 +252,7 @@ int bindandlisten(void) {
     return set_up_server_socket(self, 1);
 }
 
-static struct client *addclient(struct client *top, int fd, struct in_addr addr) {
+static struct client *add_client(struct client *top, int fd, struct in_addr addr) {
     struct client *p = malloc(sizeof(struct client));
     if (!p) {
         perror("malloc");
@@ -270,7 +270,7 @@ static struct client *addclient(struct client *top, int fd, struct in_addr addr)
     return top;
 }
 
-static struct client *removeclient(struct client *top, int fd) {
+static struct client *remove_client(struct client *top, int fd) {
     struct client **p;
 
     for (p = &top; *p && (*p)->fd != fd; p = &(*p)->next)
