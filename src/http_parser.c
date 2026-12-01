@@ -3,15 +3,10 @@
 
 #include "http_parser.h"
 
-#define HOST "localhost"
-
-/*
- * Search the first n characters of buf for a network newline (\r\n).
- * Return one plus the index of the '\n' of the first network newline,
- * or -1 if no network newline is found. The return value is the index into buf
- * where the current line ends.
- */
 int find_network_newline(const char *buf, int n) {
+    if (buf == NULL) {
+        return 1;
+    }
 	for (int i = 0; i < n - 1; i++) {
 		if (buf[i] == '\r' && buf[i+1] == '\n') {
 			return i + 1 + 1;
@@ -20,12 +15,6 @@ int find_network_newline(const char *buf, int n) {
     return -1;
 }
 
-/*
- * Search the first n characters of buf for two consecutive network newlines (\r\n\r\n).
- * This indicates the end of the header.
- * Return one plus the index of the '\n' of the second network newline of the first pair in the buffer,
- * or -1 if no pair is found. 
- */
 int find_header_end(const char *buf, int n) {
     if (buf == NULL) {
         return -1;
@@ -38,18 +27,47 @@ int find_header_end(const char *buf, int n) {
     return -1;
 }
 
-/*
- * Updates HttpRequest request to contain the appropriate HTTP method, route, and version.
- * Return -1 it doesn't match the correct version or methods available.
- */
+char *parse_header(const char *buf, const char *name, int name_size) {
+    if (buf == NULL || name == NULL) {
+        return NULL;
+    }
+    if (name_size <= 0) {
+        return NULL;
+    }
+    char *header_start = strstr(buf, name);
+    if (header_start == NULL) {
+        return NULL;
+    }
+
+    char *value_start = header_start + name_size;
+    while (*value_start == ' ' || *value_start == '\t') {
+        value_start++;
+    }
+
+    char *value_end = strstr(value_start, "\r\n");
+    if (value_end == NULL) {
+        return NULL;
+    }
+
+    size_t value_length = value_end - value_start;
+    char *value = malloc(value_length + 1);
+    if (value == NULL) {
+        return NULL;
+    }
+    strncpy(value, value_start, value_length);
+    value[value_length] = '\0';
+
+    return value;
+}
+
 int parse_request_line(const char *buf, HttpRequest *request) {
     if (buf == NULL || request == NULL) {
         return -1;
     }
-    char method[sizeof(request->method)];
-    char route[sizeof(request->route)];
-    char version[sizeof(request->version)];
-    int parsed = sscanf(buf, "%15s %255s %15s", method, route, version);
+    char method[HTTP_METHOD_SIZE];
+    char route[HTTP_ROUTE_SIZE];
+    char version[HTTP_VERSION_SIZE];
+    int parsed = sscanf(buf, "%" STR(METHOD_LENGTH) "s %" STR(ROUTE_LENGTH) "s %" STR(VERSION_LENGTH) "s", method, route, version);
 
 
     if (parsed != 3) {
@@ -62,35 +80,41 @@ int parse_request_line(const char *buf, HttpRequest *request) {
         && strcmp(method, "DELETE") != 0 && strcmp(method, "UPDATE") != 0) {
         return -1;
     }
-    strncpy(request->host, HOST, sizeof(request->host) - 1);
-    request->host[sizeof(request->host) - 1] = '\0';
-    strncpy(request->method, method, sizeof(request->method) - 1);
-    request->method[sizeof(request->method) - 1] = '\0';
-    strncpy(request->route, route, sizeof(request->route) - 1);
-    request->route[sizeof(request->route) - 1] = '\0';
-    strncpy(request->version, version, sizeof(request->version) - 1);
-    request->version[sizeof(request->version) - 1] = '\0';
+    char *host = parse_header(buf, "HOST", 4);
+
+    strncpy(request->host, host, HOST_LENGTH);
+    request->host[HOST_LENGTH] = '\0';
+    free(host);
+
+    strncpy(request->method, method, METHOD_LENGTH);
+    request->method[METHOD_LENGTH] = '\0';
+
+    strncpy(request->route, route, ROUTE_LENGTH);
+    request->route[ROUTE_LENGTH] = '\0';
+
+    strncpy(request->version, version, VERSION_LENGTH);
+    request->version[VERSION_LENGTH] = '\0';
 
     return 0;
 }
 
-/*
- * Updates HttpResponse response to contain the appropriate HTTP status code, reason, and version.
- * Return -1 it doesn't match the correct version or methods available.
- */
 int parse_response_line(const char *buf, HttpResponse *response) {
     if (buf == NULL || response == NULL) {
         return -1;
     }
-    int parsed = sscanf(buf, "%15s %d %63[^\r\n]",response->version, &response->status_code, response->reason);
+    char version[HTTP_VERSION_SIZE];
+    int parsed = sscanf(buf, "%" STR(VERSION_LENGTH) "s %d %" STR(REASON_LENGTH)"[^\r\n]",version, &response->status_code, response->reason);
 
     if (parsed != 3) {
         return -1;
     }
 
+    if (strcmp(version, "HTTP/1.1") != 0) {
+        return -1;
+    }
+
+    strncpy(response->version, version, VERSION_LENGTH);
+    response->version[VERSION_LENGTH] = '\0';
+
     return 0;
 }
-
-// char *parse_header(const char *buf, int header_len, const char *name, char *value, int value_size) {
-
-// }
