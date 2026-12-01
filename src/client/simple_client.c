@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
              "Host: %s:%d\r\n"
              "Connection: close\r\n"
              "\r\n"
-             "BODY TEST",
+             "BODY TEST\n",
              ROUTE, argv[1], port);
 
     if (send(soc, request, strlen(request), 0) == -1) {

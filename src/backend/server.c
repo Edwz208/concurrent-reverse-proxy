@@ -20,6 +20,7 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
 static struct client *remove_client(struct client *top, int fd);
 static int handle_client(struct client *p);
 static int bind_and_listen(void);
+static char *determine_server_response(struct client *p);
 
 int main(int argc, char *argv[]) {
     if (argc != 2) {
@@ -46,7 +47,6 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Status must be one of the following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
         exit(1);
     }
-    printf("Input flag: %d\n", status);
 
     int clientfd, maxfd, nready;
     struct client *p;
@@ -60,6 +60,9 @@ int main(int argc, char *argv[]) {
     int i;
 
     int listenfd = bind_and_listen(); // sets up a listening socket
+    if (listenfd < 0) {
+        exit(1);
+    }
 
     /*
      * Initialize allset and add listenfd to the
@@ -86,10 +89,23 @@ int main(int argc, char *argv[]) {
         tv.tv_sec = 10;
         tv.tv_usec = 0;
 
+        time_t now = time(NULL);
+        for (p = head; p != NULL; p = p->next) {
+            if (status == SLOW && p->state == READING_BODY && p->time_of_response > 0) {
+                time_t rem = p->time_of_response - now;
+                if (rem <= 0) {
+                    tv.tv_sec = 0;
+                    break;
+                }
+                if (rem < tv.tv_sec) {
+                    tv.tv_sec = rem;
+                }
+            }
+        }
+
         nready = select(maxfd + 1, &rset, NULL, NULL, &tv);
         if (nready == 0) {
             printf("No response from clients in %ld seconds\n", tv.tv_sec);
-            continue;
         }
 
         if (nready == -1) {
@@ -113,7 +129,7 @@ int main(int argc, char *argv[]) {
             len = sizeof(q);
             if ((clientfd = accept(listenfd, (struct sockaddr *)&q, &len)) < 0) {
                 perror("accept");
-                exit(1);
+                continue;
             }
 
             // Add the new client to the set of file descriptors to monitor
@@ -136,13 +152,18 @@ int main(int argc, char *argv[]) {
                         int result = handle_client(p);
 
 						/* If result is < 0 then the client has closed or invalid HTTP */
-                        if (result == -1) {
+                        if (result <= 0) {
                             int tmp_fd = p->fd;
                             head = remove_client(head, p->fd);
                             FD_CLR(tmp_fd, &allset); // Clear the file descriptor from allset
                             close(tmp_fd); // Remember to close the file descriptor!
-                            if(tmp_fd == maxfd) {
-                                maxfd -= 1;
+
+                            // Recompute maxfd
+                            maxfd = listenfd;
+                            for (struct client *curr = head; curr != NULL; curr = curr->next) {
+                                if (curr->fd > maxfd) {
+                                    maxfd = curr->fd;
+                                }
                             }
                         }
                         break;
@@ -150,23 +171,49 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
+
+        // After select inside loop
+        p = head;
+        while (p != NULL) {
+            struct client *p_next = p->next;
+            if (status == SLOW && p->state == READING_BODY && time(NULL) > p->time_of_response) {
+                char *response = determine_server_response(p);
+                if (response != NULL) {
+                    if (send(p->fd, response, strlen(response), 0) == -1) {
+                        perror("send");
+                    }
+                    int tmp_fd = p->fd;
+                    head = remove_client(head, p->fd);
+                    FD_CLR(tmp_fd, &allset);
+                    close(tmp_fd);
+                    maxfd = listenfd;
+                    for (struct client *curr = head; curr != NULL; curr = curr->next) {
+                        if (curr->fd > maxfd) {
+                            maxfd = curr->fd;
+                        }
+                    }
+                }
+            }
+            p = p_next;
+        }
     }
     return 0;
 }
 
 int handle_client(struct client *p) {
-    char outbuf[4096];
     int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len - 1);
 
     if (bytes_read > 0) {
         p->buf_len += bytes_read;
         p->buf[p->buf_len] = '\0';
-        // printf("Received %d bytes: %s", bytes_read, p->buf);
 
         if (strstr(p->buf, "\r\n\r\n") != NULL && p->state == READING_HEADERS) {
             p->state = READING_BODY;
             printf("------HEADER--------\n");
             int after = find_header_end(p->buf, p->buf_len);
+            if (after < 0) {
+                return -1;
+            }
             memmove(p->header_buf, p->buf, after);
             p->header_buf[after] = '\0';
             if (parse_request_line(p->header_buf, &(p->request)) < 0) {
@@ -182,44 +229,41 @@ int handle_client(struct client *p) {
         }
         if (p->state == READING_BODY) {
             printf("%s\n", p->buf);
-            char response[512];
-            snprintf(response, sizeof(response), 
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: text/plain\r\n"
-                "Content-Length: 13\r\n"
-                "Connection: close\r\n"
-                "\r\n"
-                "<html></html>"
-            );
-
+            char *response = determine_server_response(p);
+            if (response == NULL) {
+                return 5;
+            }
             if (send(p->fd, response, strlen(response), 0) == -1) {
                 perror("send");
-                return -1 ;
+                return -1;
             }
         }
-        return -1;
+        return bytes_read;
     } else if (bytes_read == 0) {
         // socket is closed
         printf("Disconnect from %s\n", inet_ntoa(p->ipaddr));
-        sprintf(outbuf, "Goodbye %s\r\n", inet_ntoa(p->ipaddr));
-        printf("%s\n", outbuf);
-        return -1;
+        return 0;
     } else { // shouldn't happen
         perror("read");
         return -1;
     }
 }
 
- /* bind and listen, abort on error
-  * returns FD of listening socket
-  */
 static int bind_and_listen(void) {
     // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
     // with this computer on the port defined.
     struct sockaddr_in *self = init_server_addr(PORT);
+    if (self == NULL) {
+        return -1;
+    }
 
     // Create an fd to listen to new connections.
-    return set_up_server_socket(self, 1);
+    int soc = set_up_server_socket(self, 1);
+    free(self);
+    if (soc < 0) {
+        return - 1;
+    }
+    return soc;
 }
 
 static struct client *add_client(struct client *top, int fd, struct in_addr addr) {
@@ -230,7 +274,8 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
     }
 
     printf("Adding client %s\n", inet_ntoa(addr));
-    if (status == UNHEALTHY) {
+    p->time_of_response = 0;
+    if (status == SLOW) {
         p->time_of_response = time(NULL) + 5;
     }
     p->state = READING_HEADERS;
@@ -245,7 +290,9 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
 
 static struct client *remove_client(struct client *top, int fd) {
     struct client **p;
-
+    if (top == NULL) {
+        return NULL;
+    }
     for (p = &top; *p && (*p)->fd != fd; p = &(*p)->next)
         ;
     // Now, p points to (1) top, or (2) a pointer to another client
@@ -262,7 +309,7 @@ static struct client *remove_client(struct client *top, int fd) {
     return top;
 }
 
-char *determine_server_response(struct client *p) {
+static char *determine_server_response(struct client *p) {
     if (p == NULL) {
         return NULL;
     }
@@ -270,22 +317,23 @@ char *determine_server_response(struct client *p) {
         if (status == UNHEALTHY) {
             return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\n\r\nService Unavailable\n";
         }
-        return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{status: ok}";
+        return "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{status: ok}";
     }
 
     switch (status) {
+        // Add null terminator's to avoid issue with printf buffered output
         case HEALTHY:
-            return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>";
+            return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>\n";
         case SLOW:
             if (time(NULL) > p->time_of_response) {
-                return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>";
+                return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>\n";
             }
             return NULL;
         case UNHEALTHY:
-            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>";
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
         case APPLICATION_FAILURE:
-            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 29\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>";
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 29\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>\n";
         default:
-            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>";
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
     }
 }

@@ -13,7 +13,7 @@
 #define ROUTE_LENGTH  255
 #define VERSION_LENGTH 15
 #define HOST_LENGTH 255
-#define REASON_LENGTH
+#define REASON_LENGTH 63
 
 typedef struct {
     char method[HTTP_METHOD_SIZE];

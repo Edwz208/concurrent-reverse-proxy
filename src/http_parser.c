@@ -5,8 +5,8 @@
 #include "http_parser.h"
 
 int find_network_newline(const char *buf, int n) {
-    if (buf == NULL) {
-        return 1;
+    if (buf == NULL || n <= 0) {
+        return -1;
     }
 	for (int i = 0; i < n - 1; i++) {
 		if (buf[i] == '\r' && buf[i+1] == '\n') {
@@ -81,8 +81,10 @@ int parse_request_line(const char *buf, HttpRequest *request) {
         && strcmp(method, "DELETE") != 0 && strcmp(method, "UPDATE") != 0) {
         return -1;
     }
-    char *host = parse_header(buf, "HOST", 4);
-
+    char *host = parse_header(buf, "Host:", 4);
+    if (host == NULL) {
+        return -1;
+    }
     strncpy(request->host, host, HOST_LENGTH);
     request->host[HOST_LENGTH] = '\0';
     free(host);
