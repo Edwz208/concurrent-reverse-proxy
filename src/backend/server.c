@@ -8,47 +8,18 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <time.h>
 
 #include "../socket.h"
 #include "../http_parser.h"
+#include "server.h"
 
-// Assume that header does not contain more than CLIENT_BUF - 1 bytes
-#define CLIENT_BUF 4000
-
-#ifndef PORT
-    #define PORT 50995
-#endif
-
-enum RequestState {
-    READING_HEADERS,
-    READING_BODY
-};
-
-struct client {
-    int fd;
-    char buf[CLIENT_BUF];
-    char header_buf[CLIENT_BUF];
-    int header_buf_len;
-    int buf_len;
-    enum RequestState state;
-    HttpRequest request;
-    struct in_addr ipaddr;
-    struct client *next; // Maintain a linked list of connected clients
-};
-
-enum BackendStatus {
-    HEALTHY,
-    SLOW,
-    UNHEALTHY,
-    APPLICATION_FAILURE
-};
+enum BackendStatus status;
 
 static struct client *add_client(struct client *top, int fd, struct in_addr addr);
 static struct client *remove_client(struct client *top, int fd);
-int handle_client(struct client *p);
-
-
-int bind_and_listen(void);
+static int handle_client(struct client *p);
+static int bind_and_listen(void);
 
 int main(int argc, char *argv[]) {
     if (argc != 2) {
@@ -56,7 +27,6 @@ int main(int argc, char *argv[]) {
         exit(1);
     } 
 
-    enum BackendStatus status;
     if (strcmp(argv[1], "HEALTHY") == 0) {
         status = HEALTHY;
     }
@@ -243,7 +213,7 @@ int handle_client(struct client *p) {
  /* bind and listen, abort on error
   * returns FD of listening socket
   */
-int bind_and_listen(void) {
+static int bind_and_listen(void) {
     // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
     // with this computer on the port defined.
     struct sockaddr_in *self = init_server_addr(PORT);
@@ -260,6 +230,9 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
     }
 
     printf("Adding client %s\n", inet_ntoa(addr));
+    if (status == UNHEALTHY) {
+        p->time_of_response = time(NULL) + 5;
+    }
     p->state = READING_HEADERS;
     p->fd = fd;
     p->buf_len = 0;
@@ -287,4 +260,32 @@ static struct client *remove_client(struct client *top, int fd) {
                  fd);
     }
     return top;
+}
+
+char *determine_server_response(struct client *p) {
+    if (p == NULL) {
+        return NULL;
+    }
+    if (strcmp(p->request.route, "/health") == 0) {
+        if (status == UNHEALTHY) {
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\n\r\nService Unavailable\n";
+        }
+        return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{status: ok}";
+    }
+
+    switch (status) {
+        case HEALTHY:
+            return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>";
+        case SLOW:
+            if (time(NULL) > p->time_of_response) {
+                return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>";
+            }
+            return NULL;
+        case UNHEALTHY:
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>";
+        case APPLICATION_FAILURE:
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 29\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>";
+        default:
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>";
+    }
 }

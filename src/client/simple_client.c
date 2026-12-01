@@ -12,16 +12,14 @@
 #define ROUTE "/"
 #define MAX_BUFFER_SIZE 4096
 
-int find_network_newline(const char *buf, int n);
-
 int main(int argc, char **argv) {
     if (argc != 3) {
         fprintf(stderr, "Usage: %s <hostname> <port>\n", argv[0]);
         exit(1);
     }
     size_t len = strlen(argv[1]);
-    if (len == 0 || len > 32) {
-        fprintf(stderr, "Error: hostname must be 1 to 32 characters.\n");
+    if (len == 0 || len > HOST_LENGTH) {
+        fprintf(stderr, "Error: hostname must be 1 to " STR(HOST_LENGTH) " characters.\n");
         return 1;
     }
 
@@ -47,11 +45,11 @@ int main(int argc, char **argv) {
     char request[512];
     snprintf(request, sizeof(request),
              "GET %s HTTP/1.1\r\n"
-             "Host: %s\r\n"
+             "Host: %s:%d\r\n"
              "Connection: close\r\n"
              "\r\n"
              "BODY TEST",
-             ROUTE, argv[1]);
+             ROUTE, argv[1], port);
 
     if (send(soc, request, strlen(request), 0) == -1) {
         perror("send");
@@ -67,13 +65,14 @@ int main(int argc, char **argv) {
     char *after = buffer;
     printf("----------HEADERS----------\n");
     bool header_flag = true;
+
     while ((bytes_received = read(soc, after, room)) > 0) {
         inbuf += bytes_received;
         if (header_flag) {
             int where;
             while ((where = find_network_newline(buffer, inbuf)) > 0) {
                 if (where == 2) {
-                    // The line itself is just "\r\n" -> end of headers
+                    // The line itself is just "\r\n" indicates end of headers
                     header_flag = false;
                     inbuf -= 2;
                     memmove(buffer, buffer + 2, inbuf);

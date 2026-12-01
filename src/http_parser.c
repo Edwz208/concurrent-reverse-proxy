@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "http_parser.h"
 
@@ -34,17 +35,17 @@ char *parse_header(const char *buf, const char *name, int name_size) {
     if (name_size <= 0) {
         return NULL;
     }
-    char *header_start = strstr(buf, name);
+    const char *header_start = strstr(buf, name);
     if (header_start == NULL) {
         return NULL;
     }
 
-    char *value_start = header_start + name_size;
+    const char *value_start = header_start + name_size;
     while (*value_start == ' ' || *value_start == '\t') {
         value_start++;
     }
 
-    char *value_end = strstr(value_start, "\r\n");
+    const char *value_end = strstr(value_start, "\r\n");
     if (value_end == NULL) {
         return NULL;
     }
