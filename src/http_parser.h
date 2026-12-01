@@ -18,8 +18,8 @@
 typedef struct {
     char method[HTTP_METHOD_SIZE];
     char route[HTTP_ROUTE_SIZE];
-    char version[HTTP_VERSION_SIZE];   // Currently only HTTP 1.1, may change
-    char host[HTTP_HOST_SIZE];     // Only if supports different hosts at a time
+    char version[HTTP_VERSION_SIZE];
+    char host[HTTP_HOST_SIZE];
 } HttpRequest;
 
 typedef struct {
