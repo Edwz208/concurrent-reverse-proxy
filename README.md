@@ -82,8 +82,10 @@ If response headers have already been sent to the client:
 Compute the select() timeout dynamically based on the next expiring timeout (next active health-check probe, circuit cooldown expiration, per-request timeout, overall request timeout, or stalled-client timeout). 
 Make sure to recompute the max_fd and to update fd_set for new descriptors and closed descriptors.
 
-## TODO:
-- [] A program needs to be created to run as a launch file to create the different servers in the configuration file.
-- src/client/concurrentclient.c has to be created to simulate many requests occuring at once.
-- The reverse proxy loop in `src/main.c` must have a timeout system to have select() event loop run before the next timeout occurs, and incorporating passive/active health checks and loac balancing.
-- Backend server for demo ideally handles different types of HTTP requests
+Contribution Guideline:
+Function docstrings for interface-purposes must be placed in header files using doxygen documentation style
+(Look at http.h for an example).
+In *.c files, comments should be added for documentation and clarifications of implementation decisions.
+Split up into helpers and use constants whenever possible.
+
+**Check out TODO.md for tasks and update changelog when necessary.**
