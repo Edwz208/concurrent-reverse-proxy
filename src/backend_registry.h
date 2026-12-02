@@ -7,6 +7,7 @@
 
 #define ACTIVE_HEALTH_CHECK_INTERVAL 5 // seconds
 #define CIRCUIT_RESET_TIME 10 // seconds
+#define NUM_FAILURES_TO_CIRCUIT_OPEN 5
 
 typedef enum {
     HEALTHY,

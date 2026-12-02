@@ -268,6 +268,7 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
     }
     p->state = READING_HEADERS;
     p->fd = fd;
+    p->last_activity = time(NULL);
     p->buf_len = 0;
     p->buf[0] = '\0';
     p->ipaddr = addr;
@@ -297,13 +298,12 @@ static struct client *remove_client(struct client *top, int fd) {
     return top;
 }
 
-// Currently same response for every route except /health
-// Need to add a admin route to change the health status for demo 
+// Currently same response for every route except /health and /admin?status=
 static char *determine_server_response(struct client *p) {
     if (p == NULL) {
         return NULL;
     }
-    char *after;
+    char *after; 
     if ((after = strstr(p->request.route, "/admin?status=")) != NULL) {
         after += strlen("/admin?status=");
         if (strtohealth(after) < 0) {
@@ -315,7 +315,7 @@ static char *determine_server_response(struct client *p) {
         if (status == UNHEALTHY) {
             return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\n\r\nService Unavailable\n";
         }
-        return "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{status: ok}";
+        return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{status: ok}\n";
     }
 
     switch (status) {

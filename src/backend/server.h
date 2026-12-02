@@ -1,6 +1,8 @@
 #ifndef SERVER_H
 #define SERVER_H
 
+#include <time.h>
+
 // Assume that header does not contain more than CLIENT_BUF - 1 bytes
 #define CLIENT_BUF 4000
 
@@ -22,7 +24,8 @@ struct client {
     enum RequestState state;
     HttpRequest request;
     struct in_addr ipaddr;
-    long long time_of_response;
+    time_t time_of_response;
+    time_t last_activity;
     struct client *next; // Maintain a linked list of connected clients
 };
 

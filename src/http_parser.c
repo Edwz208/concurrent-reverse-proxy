@@ -107,7 +107,6 @@ int parse_response_line(const char *buf, HttpResponse *response) {
     }
     char version[HTTP_VERSION_SIZE];
     int parsed = sscanf(buf, "%" STR(VERSION_LENGTH) "s %d %" STR(REASON_LENGTH)"[^\r\n]",version, &response->status_code, response->reason);
-
     if (parsed != 3) {
         return -1;
     }
