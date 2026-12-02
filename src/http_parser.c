@@ -2,7 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include "http_parser.h"
+#include "http.h"
 
 int find_network_newline(const char *buf, int n) {
     if (buf == NULL || n <= 0) {
@@ -81,7 +81,7 @@ int parse_request_line(const char *buf, HttpRequest *request) {
         && strcmp(method, "DELETE") != 0 && strcmp(method, "UPDATE") != 0) {
         return -1;
     }
-    char *host = parse_header(buf, "Host:", 4);
+    char *host = parse_header(buf, "Host:", 5);
     if (host == NULL) {
         return -1;
     }

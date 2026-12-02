@@ -1,5 +1,5 @@
-#ifndef HTTP_PARSER_H
-#define HTTP_PARSER_H
+#ifndef HTTP_H
+#define HTTP_H
 
 #define STR_HELPER(x) #x
 #define STR(x) STR_HELPER(x)

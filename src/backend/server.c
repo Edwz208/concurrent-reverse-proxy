@@ -11,11 +11,12 @@
 #include <time.h>
 
 #include "../socket.h"
-#include "../http_parser.h"
+#include "../http.h"
 #include "server.h"
 
 enum BackendStatus status;
 
+static int strtohealth(const char *status);
 static struct client *add_client(struct client *top, int fd, struct in_addr addr);
 static struct client *remove_client(struct client *top, int fd);
 static int handle_client(struct client *p);
@@ -28,22 +29,8 @@ int main(int argc, char *argv[]) {
         exit(1);
     } 
 
-    if (strcmp(argv[1], "HEALTHY") == 0) {
-        status = HEALTHY;
-    }
-    else if (strcmp(argv[1], "SLOW") == 0) {
-        status = SLOW;
-    }
     
-    else if (strcmp(argv[1], "UNHEALTHY") == 0) {
-        status = UNHEALTHY;
-    }
-
-    else if (strcmp(argv[1], "APPLICATION_FAILURE") == 0){
-        status = APPLICATION_FAILURE;
-    }
-    
-    else {
+    if (strtohealth(argv[1]) < 0) {
         fprintf(stderr, "Status must be one of the following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
         exit(1);
     }
@@ -105,7 +92,7 @@ int main(int argc, char *argv[]) {
 
         nready = select(maxfd + 1, &rset, NULL, NULL, &tv);
         if (nready == 0) {
-            printf("No response from clients in %ld seconds\n", tv.tv_sec);
+            printf("No response from clients in %ld seconds\n", (long)tv.tv_sec);
         }
 
         if (nready == -1) {
@@ -200,6 +187,7 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
+// Need to deal with closing connections vs persisting
 int handle_client(struct client *p) {
     int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len - 1);
 
@@ -309,13 +297,23 @@ static struct client *remove_client(struct client *top, int fd) {
     return top;
 }
 
+// Currently same response for every route except /health
+// Need to add a admin route to change the health status for demo 
 static char *determine_server_response(struct client *p) {
     if (p == NULL) {
         return NULL;
     }
+    char *after;
+    if ((after = strstr(p->request.route, "/admin?status=")) != NULL) {
+        after += strlen("/admin?status=");
+        if (strtohealth(after) < 0) {
+            return "HTTP/1.1 422 UNPROCESSABLE CONTENT\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{status: invalid update}\n";
+        }
+        return "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{status: updated}\n";
+    }
     if (strcmp(p->request.route, "/health") == 0) {
         if (status == UNHEALTHY) {
-            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\n\r\nService Unavailable\n";
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\n\r\nService Unavailable\n";
         }
         return "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{status: ok}";
     }
@@ -336,4 +334,25 @@ static char *determine_server_response(struct client *p) {
         default:
             return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
     }
+}
+
+static int strtohealth(const char *input_status) {
+    if (strcmp(input_status, "HEALTHY") == 0) {
+        status = HEALTHY;
+    }
+    else if (strcmp(input_status, "SLOW") == 0) {
+        status = SLOW;
+    }
+    
+    else if (strcmp(input_status, "UNHEALTHY") == 0) {
+        status = UNHEALTHY;
+    }
+
+    else if (strcmp(input_status, "APPLICATION_FAILURE") == 0){
+        status = APPLICATION_FAILURE;
+    }
+    else {
+        return -1;
+    }
+    return 0;
 }

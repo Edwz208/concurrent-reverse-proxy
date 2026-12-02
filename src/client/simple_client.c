@@ -7,7 +7,7 @@
 #include <arpa/inet.h>
 
 #include "../socket.h"
-#include "../http_parser.h"
+#include "../http.h"
 
 #define ROUTE "/"
 #define MAX_BUFFER_SIZE 4096
