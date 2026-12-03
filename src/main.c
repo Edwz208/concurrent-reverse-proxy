@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -50,11 +51,94 @@ typedef struct
 
     int response_started;
 
+    char request_id[64];
+    char method[HTTP_METHOD_SIZE];
+    char route[HTTP_ROUTE_SIZE];
+
+    char backend_host[HTTP_HOST_SIZE];
+    int backend_port;
+
+    int status_code;
+    struct timespec start_time;
+
     time_t deadline;
 } Client;
 
 static Client clients[FD_SETSIZE];
 static int active_clients = 0;
+static unsigned long long next_request_id = 1;
+
+static int set_request_id(Client *client, int header_end)
+{
+    char *line = strstr(client->request, "\r\n");
+
+    if (line == NULL)
+        return -1;
+
+    line += 2;
+
+    while (line < client->request + header_end - 2)
+    {
+        char *end = strstr(line, "\r\n");
+
+        if (end == NULL)
+            return -1;
+
+        if (strncasecmp(line, "X-Request-ID:", 13) == 0)
+        {
+            char *value = line + 13;
+
+            while (value < end &&
+                   (*value == ' ' || *value == '\t'))
+                value++;
+
+            size_t len = end - value;
+
+            if (len == 0 || len >= sizeof(client->request_id))
+                return -1;
+
+            for (size_t i = 0; i < len; i++)
+            {
+                unsigned char ch = value[i];
+
+                if (ch < 33 || ch > 126)
+                    return -1;
+            }
+
+            memcpy(client->request_id, value, len);
+            client->request_id[len] = '\0';
+
+            return 0;
+        }
+
+        line = end + 2;
+    }
+
+    char header[96];
+
+    int len = snprintf(header, sizeof(header),
+                       "X-Request-ID: %s\r\n",
+                       client->request_id);
+
+    if (len < 0 || len >= (int)sizeof(header))
+        return -1;
+
+    if (client->request_len + len >= BUFFER_SIZE)
+        return -1;
+
+    int pos = header_end - 2;
+
+    memmove(client->request + pos + len,
+            client->request + pos,
+            client->request_len - pos);
+
+    memcpy(client->request + pos, header, len);
+
+    client->request_len += len;
+    client->request[client->request_len] = '\0';
+
+    return 0;
+}
 
 static int set_nonblocking(int fd)
 {
@@ -85,6 +169,25 @@ static void close_client(int fd)
 {
     Client *client = &clients[fd];
 
+    struct timespec end_time;
+    clock_gettime(CLOCK_MONOTONIC, &end_time);
+
+    double duration =
+        (end_time.tv_sec - client->start_time.tv_sec) * 1000.0 +
+        (end_time.tv_nsec - client->start_time.tv_nsec) / 1000000.0;
+
+    printf("[Request %s] method=%s route=%s "
+           "backend=%s:%d status=%d duration=%.2fms\n",
+           client->request_id,
+           client->method[0] ? client->method : "-",
+           client->route[0] ? client->route : "-",
+           client->backend_host[0] ? client->backend_host : "-",
+           client->backend_port,
+           client->status_code,
+           duration);
+
+    fflush(stdout);
+
     close_backend(client);
     close(fd);
 
@@ -109,13 +212,16 @@ static void error_response(int fd, int code,
         return;
     }
 
+    client->status_code = code;
+
     client->response_len = snprintf(
         client->response,
         sizeof(client->response),
         "HTTP/1.1 %d %s\r\n"
+        "X-Request-ID: %s\r\n"
         "Content-Length: 0\r\n"
         "Connection: close\r\n\r\n",
-        code, reason);
+        code, reason, client->request_id);
 
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
@@ -125,6 +231,12 @@ static void error_response(int fd, int code,
 static void start_backend(int fd, Backend *backend)
 {
     Client *client = &clients[fd];
+
+    snprintf(client->backend_host,
+             sizeof(client->backend_host),
+             "%s", backend->host);
+
+    client->backend_port = backend->port;
 
     int soc = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -276,10 +388,26 @@ static void read_request(int fd, Backend *head)
         return;
 
     client->request_len = total;
+    client->request[total] = '\0';
 
-    printf("Client %d: %s %s\n",
-           fd, request.method, request.route);
+    snprintf(client->method,
+             sizeof(client->method),
+             "%s", request.method);
 
+    snprintf(client->route,
+             sizeof(client->route),
+             "%s", request.route);
+
+    if (set_request_id(client, header_end) < 0)
+    {
+        error_response(fd, 400, "Bad Request");
+        return;
+    }
+
+    printf("[Request %s] %s %s\n",
+           client->request_id,
+           client->method,
+           client->route);
     Backend *backend = select_backend(head);
 
     if (backend == NULL)
@@ -347,10 +475,21 @@ static void read_response(int fd)
 {
     Client *client = &clients[fd];
 
+    if (client->response_started)
+        client->response_len = 0;
+
+    int room = BUFFER_SIZE - client->response_len - 1;
+
+    if (room <= 0)
+    {
+        error_response(fd, 502, "Bad Gateway");
+        return;
+    }
+
     ssize_t n = read(
         client->backendfd,
-        client->response,
-        sizeof(client->response));
+        client->response + client->response_len,
+        room);
 
     if (n < 0)
     {
@@ -360,7 +499,6 @@ static void read_response(int fd)
             return;
 
         perror("Backend read failed");
-
         error_response(fd, 502, "Bad Gateway");
         return;
     }
@@ -368,23 +506,100 @@ static void read_response(int fd)
     if (n == 0)
     {
         if (!client->response_started)
-        {
-            fprintf(stderr,
-                    "Backend %s:%d closed before responding\n",
-                    client->backend->host,
-                    client->backend->port);
-
             error_response(fd, 502, "Bad Gateway");
-        }
         else
-        {
             close_client(fd);
-        }
 
         return;
     }
 
-    client->response_len = n;
+    client->response_len += n;
+    client->response[client->response_len] = '\0';
+
+    if (!client->response_started)
+    {
+        int header_end = find_header_end(
+            client->response,
+            client->response_len);
+
+        if (header_end < 0)
+            return;
+
+        if (sscanf(client->response, "HTTP/%*s %d",
+                   &client->status_code) != 1 ||
+            client->status_code < 100 ||
+            client->status_code > 599)
+        {
+            error_response(fd, 502, "Bad Gateway");
+            return;
+        }
+
+        char *line = strstr(client->response, "\r\n");
+
+        if (line == NULL)
+        {
+            error_response(fd, 502, "Bad Gateway");
+            return;
+        }
+
+        line += 2;
+
+        /* Remove existing X-Request-ID headers. */
+        while (line < client->response + header_end - 2)
+        {
+            char *end = strstr(line, "\r\n");
+
+            if (end == NULL)
+            {
+                error_response(fd, 502, "Bad Gateway");
+                return;
+            }
+
+            if (strncasecmp(line, "X-Request-ID:", 13) == 0)
+            {
+                int removed = (int)(end + 2 - line);
+
+                memmove(line, end + 2,
+                        client->response_len -
+                            (end + 2 - client->response));
+
+                client->response_len -= removed;
+                header_end -= removed;
+
+                client->response[client->response_len] = '\0';
+                continue;
+            }
+
+            line = end + 2;
+        }
+
+        char header[96];
+
+        int len = snprintf(
+            header, sizeof(header),
+            "X-Request-ID: %s\r\n",
+            client->request_id);
+
+        if (len < 0 ||
+            len >= (int)sizeof(header) ||
+            client->response_len + len >= BUFFER_SIZE)
+        {
+            error_response(fd, 502, "Bad Gateway");
+            return;
+        }
+
+        int pos = header_end - 2;
+
+        memmove(client->response + pos + len,
+                client->response + pos,
+                client->response_len - pos);
+
+        memcpy(client->response + pos, header, len);
+
+        client->response_len += len;
+        client->response[client->response_len] = '\0';
+    }
+
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
 }
@@ -423,7 +638,11 @@ static void send_response(int fd)
         if (client->backendfd < 0)
             close_client(fd);
         else
+        {
+            client->response_len = 0;
+            client->response_sent = 0;
             client->state = READING_RESPONSE;
+        }
     }
 }
 
@@ -552,9 +771,16 @@ int main(void)
 
                     client->state = READING_REQUEST;
                     client->backendfd = -1;
+
+                    snprintf(client->request_id,
+                             sizeof(client->request_id),
+                             "%06llu", next_request_id++);
+
+                    clock_gettime(CLOCK_MONOTONIC,
+                                  &client->start_time);
+
                     client->deadline =
                         time(NULL) + REQUEST_TIMEOUT;
-
                     active_clients++;
 
                     printf("Client connected: %d\n", fd);
