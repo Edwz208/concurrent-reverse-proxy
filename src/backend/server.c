@@ -15,6 +15,7 @@
 #include "server.h"
 
 enum BackendStatus status;
+static int server_port = PORT;
 
 static int strtohealth(const char *status);
 static struct client *add_client(struct client *top, int fd, struct in_addr addr);
@@ -23,12 +24,32 @@ static int handle_client(struct client *p);
 static int bind_and_listen(void);
 static char *determine_server_response(struct client *p);
 
-int main(int argc, char *argv[]) {
-    if (argc != 2) {
-        fprintf(stderr, "Usage: %s <status>\n", argv[0]);
+int main(int argc, char *argv[])
+{
+    if (argc != 2 && argc != 3)
+    {
+        fprintf(stderr, "Usage: %s <status> [port]\n", argv[0]);
         exit(1);
-    } 
+    }
 
+    if (argc == 3)
+    {
+        char *endptr;
+        errno = 0;
+
+        long port = strtol(argv[2], &endptr, 10);
+
+        if (errno == ERANGE ||
+            endptr == argv[2] ||
+            *endptr != '\0' ||
+            port < 1 || port > 65535)
+        {
+            fprintf(stderr, "Invalid port\n");
+            exit(1);
+        }
+
+        server_port = (int)port;
+    }
     
     if (strtohealth(argv[1]) < 0) {
         fprintf(stderr, "Status must be one of the following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
@@ -240,7 +261,7 @@ int handle_client(struct client *p) {
 static int bind_and_listen(void) {
     // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
     // with this computer on the port defined.
-    struct sockaddr_in *self = init_server_addr(PORT);
+    struct sockaddr_in *self = init_server_addr(server_port);
     if (self == NULL) {
         return -1;
     }
@@ -313,26 +334,26 @@ static char *determine_server_response(struct client *p) {
     }
     if (strcmp(p->request.route, "/health") == 0) {
         if (status == UNHEALTHY) {
-            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\n\r\nService Unavailable\n";
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\nConnection: close\r\n\r\nService Unavailable\n";
         }
-        return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{status: ok}\n";
+        return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
     }
 
     switch (status) {
         // Add null terminator's to avoid issue with printf buffered output
         case HEALTHY:
-            return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>\n";
+            return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
         case SLOW:
             if (time(NULL) > p->time_of_response) {
-                return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n<html></html>\n";
+                return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
             }
             return NULL;
         case UNHEALTHY:
-            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
         case APPLICATION_FAILURE:
-            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 29\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>\n";
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 33\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>\n";
         default:
-            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 21\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
     }
 }
 

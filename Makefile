@@ -2,7 +2,7 @@ FLAGS = -Wall -Werror -g
 
 all : src/client/simple_client.out src/backend/server.out src/backend_registry.out src/main.out
 
-src/main.out : src/main.o src/backend_registry.o
+src/main.out : src/main.o src/backend_registry.o src/load_balancer.o src/socket.o src/http_parser.o
 	gcc ${FLAGS} -o $@ $^
 
 

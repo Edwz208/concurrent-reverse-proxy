@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
+#include <stdbool.h>
 
 #include "backend_registry.h"
 
