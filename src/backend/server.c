@@ -236,17 +236,26 @@ int handle_client(struct client *p) {
             printf("%s\n", p->header_buf);
             printf("------BODY--------\n");
         }
-        if (p->state == READING_BODY) {
+        if (p->state == READING_BODY)
+        {
             printf("%s\n", p->buf);
+
             char *response = determine_server_response(p);
-            if (response == NULL) {
+
+            if (response == NULL)
+            {
                 return 5;
             }
-            if (send(p->fd, response, strlen(response), 0) == -1) {
+
+            if (send(p->fd, response, strlen(response), 0) == -1)
+            {
                 perror("send");
                 return -1;
             }
+
+            return 0;
         }
+
         return bytes_read;
     } else if (bytes_read == 0) {
         // socket is closed
@@ -267,7 +276,7 @@ static int bind_and_listen(void) {
     }
 
     // Create an fd to listen to new connections.
-    int soc = set_up_server_socket(self, 1);
+    int soc = set_up_server_socket(self, 32);
     free(self);
     if (soc < 0) {
         return - 1;
