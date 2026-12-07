@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+#include <stdbool.h>
 
 #include "../socket.h"
 #include "../http.h"
