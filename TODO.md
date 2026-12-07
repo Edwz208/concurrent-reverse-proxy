@@ -3,18 +3,18 @@
 
 1. [x] Implement the `select()` event loop in `src/main.c`.
 
-2. [ ] Implement `src/load_balancer.h` and `src/load_balancer.c` with a load-balancing algorithm over backends from `backend_registry.c` that match the request route and can accept connections.
+2. [x] Implement `src/load_balancer.h` and `src/load_balancer.c` with a load-balancing algorithm over backends from `backend_registry.c` that match the request route and can accept connections.
    - [x] Implement round-robin backend selection.
    - [x] Check backend health, circuit state, and connection capacity.
-   - [ ] Implement route-specific backend selection.
+   - [x] Implement route-specific backend selection.
 
-3. [ ] Return a default response when no route matches, and return `503 Service Unavailable` (with `X-Request-ID` and accurate `Content-Length`) when matching backends exist but none are available.
+3. [x] Return a default response when no route matches, and return `503 Service Unavailable` (with `X-Request-ID` and accurate `Content-Length`) when matching backends exist but none are available.
    - [x] Implement 503 error responses.
-   - [ ] Implement default responses for unmatched routes.
+   - [x] Implement default responses for unmatched routes.
 
 4. [x] Enforce client connection backpressure (`N` concurrent active client cap).
    - Currently limited to 128 active client connections.
-   - Excess connections are closed immediately.
+   - Excess connections receive an immediate `503 Service Unavailable` response (with `X-Request-ID` and `Content-Length`) and are closed.
    - Dedicated capacity testing is pending.
 
 5. [X] Propagate incoming `X-Request-ID` headers or generate a new one if missing, forward it through requests/responses, and log events and errors with `X-Request-ID` to `stdout`.
@@ -147,3 +147,6 @@ Note that this uses getsockopt() and O_NONBLOCK, solution provided by Google Gem
 - Implemented active health checks in `src/health_check.c` and `src/health_check.h` to probe `/health` non-blockingly and transition backends between `UNHEALTHY` and `HEALTHY` based on consecutive failure/success thresholds.
 - Implemented passive health checks and circuit breaker state transitions in `src/health_check.c` for modifying circuit state.
 - Added `src/constants.h` for shared proxy and buffer constants.
+- Added per-backend `routes=` parsing in `src/backend_registry.c` and `config/backends.conf`, route-aware round-robin selection in `src/load_balancer.c`, and a default `404 Not Found` response in `src/proxy_connection.c` for unmatched routes.
+- Updated `proxy_accept_client` in `src/proxy_connection.c` to return an immediate `503 Service Unavailable`.
+- Added client-to-proxy HTTP/1.1 `Connection: keep-alive` support in proxy.

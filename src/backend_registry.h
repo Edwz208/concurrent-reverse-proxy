@@ -5,6 +5,8 @@
 
 #include "../src/http.h"
 
+#define MAX_BACKEND_ROUTES 16
+
 typedef enum {
     CIRCUIT_CLOSED,
     CIRCUIT_OPEN,
@@ -21,6 +23,8 @@ enum BackendStatus {
 typedef struct Backend {
     char host[HTTP_HOST_SIZE];
     int port;
+    char routes[MAX_BACKEND_ROUTES][HTTP_ROUTE_SIZE];
+    int num_routes;
 
     bool draining;
     CircuitState circuit;

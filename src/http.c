@@ -241,3 +241,54 @@ int http_replace_request_id(char *buf, int *buf_len, int capacity, int header_en
 
     return 0;
 }
+
+int http_replace_connection_header(char *buf, int *buf_len, int capacity, int header_end,
+                                   const char *value) {
+    char *line = strstr(buf, "\r\n");
+
+    if (line == NULL || value == NULL) {
+        return -1;
+    }
+
+    line += 2;
+
+    /* Remove existing Connection headers. */
+    while (line < buf + header_end - 2) {
+        char *end = strstr(line, "\r\n");
+
+        if (end == NULL) {
+            return -1;
+        }
+
+        if (strncmp(line, "Connection:", 11) == 0) {
+            int removed = (int)(end + 2 - line);
+
+            memmove(line, end + 2, *buf_len - (end + 2 - buf));
+
+            *buf_len -= removed;
+            header_end -= removed;
+            buf[*buf_len] = '\0';
+
+            continue;
+        }
+
+        line = end + 2;
+    }
+
+    char header[64];
+    int len = snprintf(header, sizeof(header), "Connection: %s\r\n", value);
+
+    if (len < 0 || len >= (int)sizeof(header) || *buf_len + len >= capacity) {
+        return -1;
+    }
+
+    int pos = header_end - 2;
+
+    memmove(buf + pos + len, buf + pos, *buf_len - pos);
+    memcpy(buf + pos, header, len);
+
+    *buf_len += len;
+    buf[*buf_len] = '\0';
+
+    return 0;
+}

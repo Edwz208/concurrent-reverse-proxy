@@ -9,7 +9,6 @@ PROXY_OBJS = src/main.o \
              src/health_check.o \
              src/validation_helpers.o \
              src/socket.o \
-             src/http.o \
              src/http.o
 
 CLIENT_OBJS = src/client/simple_client.o \
@@ -17,7 +16,8 @@ CLIENT_OBJS = src/client/simple_client.o \
               src/http.o
 
 CONCURRENT_CLIENT_OBJS = src/client/concurrent_client.o \
-                         src/socket.o
+                         src/socket.o \
+                         src/http.o
 
 BACKEND_OBJS = src/backend/server.o \
                src/backend_registry.o \

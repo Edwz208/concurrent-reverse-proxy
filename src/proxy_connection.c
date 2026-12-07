@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <time.h>
 #include <arpa/inet.h>
@@ -42,6 +43,7 @@ typedef struct {
     int response_sent;
 
     int response_started;
+    bool keep_alive;
 
     char request_id[HTTP_REQUEST_ID_SIZE];
     char method[HTTP_METHOD_SIZE];
@@ -77,14 +79,7 @@ static void close_backend(Client *client) {
     }
 }
 
-/**
- * @brief Logs the request and releases all associated connections.
- *
- * @param fd The active client socket descriptor.
- */
-static void close_client(int fd) {
-    Client *client = &clients[fd];
-
+static void log_request_completion(const Client *client) {
     struct timespec end_time;
     clock_gettime(CLOCK_MONOTONIC, &end_time);
 
@@ -99,6 +94,36 @@ static void close_client(int fd) {
            client->status_code, duration);
 
     fflush(stdout);
+}
+
+/**
+ * @brief Logs the request and resets client state for the next keep-alive request.
+ *
+ * @param fd The active client socket descriptor.
+ */
+static void reset_client_for_next_request(int fd) {
+    Client *client = &clients[fd];
+
+    log_request_completion(client);
+    close_backend(client);
+
+    memset(client, 0, sizeof(*client));
+    client->state = READING_REQUEST;
+    client->backendfd = -1;
+    snprintf(client->request_id, sizeof(client->request_id), "%06llu", next_request_id++);
+    clock_gettime(CLOCK_MONOTONIC, &client->start_time);
+    client->deadline = time(NULL) + REQUEST_TIMEOUT;
+}
+
+/**
+ * @brief Logs the request and releases all associated connections.
+ *
+ * @param fd The active client socket descriptor.
+ */
+static void close_client(int fd) {
+    Client *client = &clients[fd];
+
+    log_request_completion(client);
 
     close_backend(client);
     close(fd);
@@ -131,6 +156,7 @@ static void error_response(int fd, int code, const char *reason) {
     }
 
     client->status_code = code;
+    client->keep_alive = false;
     char request_id[sizeof(client->request_id)];
     snprintf(request_id, sizeof(request_id), "%s", client->request_id);
     client->response_len = snprintf(client->response, sizeof(client->response),
@@ -139,6 +165,38 @@ static void error_response(int fd, int code, const char *reason) {
                                     "Content-Length: 0\r\n"
                                     "Connection: close\r\n\r\n",
                                     code, reason, request_id);
+
+    client->response_sent = 0;
+    client->state = SENDING_RESPONSE;
+    client->deadline = time(NULL) + REQUEST_TIMEOUT;
+}
+
+/**
+ * @brief Prepares a default HTTP 404 response when no backend matches the requested route.
+ *
+ * @param fd The active client socket descriptor.
+ */
+static void default_response(int fd) {
+    Client *client = &clients[fd];
+    const char *body = "Route not found\n";
+    char *conn;
+    if (client->keep_alive) {
+        conn = "keep-alive";
+    }
+    else {
+        conn = "close";
+    }
+
+    client->status_code = 404;
+    char request_id[sizeof(client->request_id)];
+    snprintf(request_id, sizeof(request_id), "%s", client->request_id);
+    client->response_len = snprintf(client->response, sizeof(client->response),
+                                    "HTTP/1.1 404 Not Found\r\n"
+                                    "X-Request-ID: %s\r\n"
+                                    "Content-Length: %lu\r\n"
+                                    "Connection: %s\r\n\r\n"
+                                    "%s",
+                                    request_id, strlen(body), conn, body);
 
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
@@ -207,8 +265,8 @@ static void start_backend(int fd, Backend *backend) {
     else
         client->state = CONNECTING_BACKEND;
 
-    printf("Selected backend: %s:%d, active=%d\n", backend->host, backend->port,
-           backend->active_connections);
+    printf("[Request %s] Selected backend: %s:%d, active=%d\n",
+           client->request_id, backend->host, backend->port, backend->active_connections);
 }
 
 /**
@@ -295,6 +353,15 @@ static void read_request(int fd, Backend *head) {
 
     snprintf(client->route, sizeof(client->route), "%s", request.route);
 
+    client->keep_alive = true;
+    char *conn_header = parse_header(client->request, "Connection:", 11);
+    if (conn_header != NULL) {
+        if (strcmp(conn_header, "close") == 0) {
+            client->keep_alive = false;
+        }
+        free(conn_header);
+    }
+
     if (http_set_request_id(client->request, &client->request_len, REQ_BUF_SIZE, header_end,
                             client->request_id) < 0) {
         error_response(fd, 400, "Bad Request");
@@ -302,9 +369,19 @@ static void read_request(int fd, Backend *head) {
     }
 
     printf("[Request %s] %s %s\n", client->request_id, client->method, client->route);
-    Backend *backend = select_backend(head);
+
+    if (!has_matching_backend(head, client->route)) {
+        printf("[Request %s] No matching backend for route %s (sending default 404)\n",
+               client->request_id, client->route);
+        default_response(fd);
+        return;
+    }
+
+    Backend *backend = select_backend(head, client->route);
 
     if (backend == NULL) {
+        printf("[Request %s] No available backend for route %s (sending 503)\n",
+               client->request_id, client->route);
         error_response(fd, 503, "Service Unavailable");
         return;
     }
@@ -356,7 +433,7 @@ static void send_request(int fd) {
     }
 
     if (n == 0) {
-        fprintf(stderr, "Backend write returned zero\n");
+        fprintf(stderr, "[Request %s] Backend write returned zero\n", client->request_id);
         record_backend_failure(client->backend);
         error_response(fd, 502, "Bad Gateway");
         return;
@@ -395,7 +472,8 @@ static void read_response(int fd) {
             return;
         }
         record_backend_failure(client->backend);
-        perror("Backend read failed");
+        fprintf(stderr, "[Request %s] Backend read failed: %s\n", client->request_id,
+                strerror(errno));
         error_response(fd, 502, "Bad Gateway");
         return;
     }
@@ -404,6 +482,8 @@ static void read_response(int fd) {
         if (!client->response_started) {
             record_backend_failure(client->backend);
             error_response(fd, 502, "Bad Gateway");
+        } else if (client->keep_alive) {
+            reset_client_for_next_request(fd);
         } else {
             close_client(fd);
         }
@@ -437,6 +517,16 @@ static void read_response(int fd) {
                                     header_end, client->request_id) < 0) {
             error_response(fd, 502, "Bad Gateway");
             return;
+        }
+
+        if (client->keep_alive) {
+            int new_header_end = find_header_end(client->response, client->response_len);
+            if (new_header_end < 0 ||
+                http_replace_connection_header(client->response, &client->response_len,
+                                               RESP_BUF_SIZE, new_header_end, "keep-alive") < 0) {
+                error_response(fd, 502, "Bad Gateway");
+                return;
+            }
         }
     }
 
@@ -474,9 +564,13 @@ static void send_response(int fd) {
     client->response_sent += n;
 
     if (client->response_sent == client->response_len) {
-        if (client->backendfd < 0)
-            close_client(fd);
-        else {
+        if (client->backendfd < 0) {
+            if (client->keep_alive) {
+                reset_client_for_next_request(fd);
+            } else {
+                close_client(fd);
+            }
+        } else {
             client->response_len = 0;
             client->response_sent = 0;
             client->state = READING_RESPONSE;
@@ -528,7 +622,27 @@ void proxy_accept_client(int listenfd) {
     int fd = accept(listenfd, NULL, NULL);
 
     if (fd >= 0) {
-        if (fd >= FD_SETSIZE || active_clients >= MAX_CLIENTS || set_nonblocking(fd) < 0) {
+        if (fd >= FD_SETSIZE || active_clients >= MAX_CLIENTS) {
+            char req_id[HTTP_REQUEST_ID_SIZE];
+            snprintf(req_id, sizeof(req_id), "%06llu", next_request_id++);
+            const char *body = "Service Unavailable\n";
+            char resp[256];
+            int len = snprintf(resp, sizeof(resp),
+                               "HTTP/1.1 503 Service Unavailable\r\n"
+                               "X-Request-ID: %s\r\n"
+                               "Content-Length: %lu\r\n"
+                               "Connection: close\r\n\r\n"
+                               "%s",
+                               req_id, strlen(body), body);
+            if (len > 0) {
+                ssize_t ignored = write(fd, resp, (size_t)len);
+                (void)ignored;
+            }
+            printf("[Request %s] Backpressure: rejected client fd=%d (active=%d, max=%d)\n",
+                   req_id, fd, active_clients, MAX_CLIENTS);
+            fflush(stdout);
+            close(fd);
+        } else if (set_nonblocking(fd) < 0) {
             close(fd);
         } else {
             Client *client = &clients[fd];
@@ -545,7 +659,7 @@ void proxy_accept_client(int listenfd) {
             client->deadline = time(NULL) + REQUEST_TIMEOUT;
             active_clients++;
 
-            printf("Client connected: %d\n", fd);
+            printf("[Request %s] Client connected: fd=%d\n", client->request_id, fd);
         }
     }
 }

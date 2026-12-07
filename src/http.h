@@ -146,4 +146,18 @@ int http_set_request_id(char *buf, int *buf_len, int capacity, int header_end, c
  */
 int http_replace_request_id(char *buf, int *buf_len, int capacity, int header_end,
                             const char *request_id);
+
+/**
+ * @brief Replaces existing Connection headers in an HTTP response with the given value.
+ *
+ * @param buf The HTTP response buffer.
+ * @param buf_len Pointer to the current buffer length.
+ * @param capacity The total capacity of the buffer.
+ * @param header_end The index immediately after the HTTP header.
+ * @param value The Connection header value (e.g. "keep-alive" or "close").
+ *
+ * @return 0 on success, or -1 if an error occurs or the buffer has insufficient space.
+ */
+int http_replace_connection_header(char *buf, int *buf_len, int capacity, int header_end,
+                                   const char *value);
 #endif

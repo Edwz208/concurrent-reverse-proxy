@@ -6,6 +6,7 @@
 #include <sys/select.h>
 
 #include "../socket.h"
+#include "../http.h"
 #include "../constants.h"
 
 #define NUM_CLIENTS 5
@@ -46,23 +47,18 @@ void build_request(client *c) {
     else {
         connection_type = "close";
     }
-    char *route;
-    // if (c->id == 3) {
-    //     route = "/application_error";
-    // }
-    // else {
-    //     route = "/";
-    // }
-    route = "/";
+    // For demo sake these correspond to the backends in config, the actual routes have not been set up apart from /
+    const char *routes[NUM_CLIENTS] = { "/api", "/slow", "/error", "/", "/unknown" };
+    const char *route = routes[c->id % NUM_CLIENTS];
     snprintf(c->req_buf, sizeof(c->req_buf), 
         "GET %s HTTP/1.1\r\n"
         "Host: %s:%d\r\n"
         "Content-Length: 10\r\n"
-        "X-Request-ID: %d\r\n"
+        "X-Request-ID: client-%d-req-%d\r\n"
         "Connection: %s\r\n"
         "\r\n"
         "BODY TEST\n",
-        route, PROXY_HOST, PROXY_PORT, c->id, connection_type);
+        route, PROXY_HOST, PROXY_PORT, c->id, c->requests_left, connection_type);
     c->req_len = strlen(c->req_buf);
 }
 
@@ -72,7 +68,6 @@ int main() {
         c->id = i;
         c->start_time = time(NULL);
         c->state = SENDING_REQ;
-        build_request(c);
         // Select roughly a third to have keep alive with two HTTP requests over same TCP connection
         if (i % 3 == 0) {
             c->keep_alive = true;
@@ -82,6 +77,7 @@ int main() {
             c->keep_alive = false;
             c->requests_left = 1;
         }
+        build_request(c);
 
         // Delay the first half to show that even while delayed the rest of the connections 
         // made afterward will finish without being blocked.
@@ -170,6 +166,31 @@ int main() {
                 }
                 else if (n > 0) {
                     curr_client->resp_len += n;
+                    curr_client->resp_buf[curr_client->resp_len] = '\0';
+
+                    int header_end = find_header_end(curr_client->resp_buf, curr_client->resp_len);
+                    if (header_end > 0) {
+                        long content_len = 0;
+                        char *cl = parse_header(curr_client->resp_buf, "Content-Length:", 15);
+                        if (cl != NULL) {
+                            content_len = strtol(cl, NULL, 10);
+                            free(cl);
+                        }
+                        if (curr_client->resp_len >= header_end + content_len) {
+                            printf("Client %d (left=%d): %s\n", curr_client->id,
+                                   curr_client->requests_left, curr_client->resp_buf);
+                            curr_client->requests_left--;
+                            if (curr_client->keep_alive && curr_client->requests_left > 0) {
+                                build_request(curr_client);
+                                curr_client->state = SENDING_REQ;
+                                curr_client->delay_until = time(NULL);
+                            } else {
+                                curr_client->state = DONE;
+                                remaining--;
+                                close(curr_client->fd);
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -13,6 +13,33 @@
 
 int free_backends(Backend *top);
 
+static void parse_routes_list(Backend *instance, const char *value) {
+    if (instance == NULL || value == NULL) {
+        return;
+    }
+    char copy[CONFIG_VALUE_SIZE];
+    strncpy(copy, value, sizeof(copy) - 1);
+    copy[sizeof(copy) - 1] = '\0';
+
+    char *tok = strtok(copy, ",");
+    while (tok != NULL && instance->num_routes < MAX_BACKEND_ROUTES) {
+        if (tok[0] != '\0') {
+            strncpy(instance->routes[instance->num_routes], tok, HTTP_ROUTE_SIZE - 1);
+            instance->routes[instance->num_routes][HTTP_ROUTE_SIZE - 1] = '\0';
+            instance->num_routes++;
+        }
+        tok = strtok(NULL, ",");
+    }
+}
+
+static void ensure_default_route(Backend *instance) {
+    if (instance->num_routes == 0) {
+        strncpy(instance->routes[0], "/", HTTP_ROUTE_SIZE - 1);
+        instance->routes[0][HTTP_ROUTE_SIZE - 1] = '\0';
+        instance->num_routes = 1;
+    }
+}
+
 Backend *add_backends_from_config(const char *file_name) {
     Backend *instance = NULL;
     Backend *top = NULL;
@@ -37,6 +64,7 @@ Backend *add_backends_from_config(const char *file_name) {
                     fclose(fp);
                     return NULL;
                 }
+                ensure_default_route(instance);
                 instance->next = top;
                 top = instance;
                 instance = NULL;
@@ -56,6 +84,7 @@ Backend *add_backends_from_config(const char *file_name) {
                 } 
                 instance->host[0] = '\0';
                 instance->port = -1;
+                instance->num_routes = 0;
                 instance->max_connections = -1;
                 instance->active_connections = 0;
                 instance->consecutive_health_failures = 0;
@@ -98,6 +127,8 @@ Backend *add_backends_from_config(const char *file_name) {
                     fclose(fp);
                     return NULL;
                 }
+            } else if (strcmp(key, "routes") == 0) {
+                parse_routes_list(instance, value);
             } else if (strcmp(key, "max_connections") == 0) {
                 int max_conn = (int)strtol(value, NULL, 10);
                 if (validate_num_input(value, 0, INT_MAX)) {
@@ -121,6 +152,7 @@ Backend *add_backends_from_config(const char *file_name) {
             fclose(fp);
             return NULL;
         }
+        ensure_default_route(instance);
         instance->next = top;
         top = instance;
     }
