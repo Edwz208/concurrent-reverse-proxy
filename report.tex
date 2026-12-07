@@ -1,0 +1,311 @@
+
+\documentclass[10pt]{article}
+
+\usepackage[letterpaper,margin=0.75in]{geometry}
+\usepackage{parskip}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\setlength{\emergencystretch}{2em}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\src}[1]{\textit{\small #1}}
+
+\begin{document}
+
+\begin{center}
+    {\LARGE\textbf{Concurrent HTTP Reverse Proxy}}\\[4pt]
+    CSC209 H1 -- Sockets Project\\
+    Fall 2026
+\end{center}
+
+\section{Group Members}
+
+Zhejun Luo\\
+Edwin Zeng
+
+\section{Demo Video URL}
+
+[Demo video URL to be added]
+
+\section{Introduction}
+
+Our project implements a concurrent HTTP/1.1 reverse proxy in C.
+The proxy acts as an intermediary between multiple clients and a
+collection of backend servers, distributing incoming requests
+through route-aware round-robin load balancing.
+
+The application improves service availability by monitoring backend
+health, detecting connection failures, and retrying unsuccessful
+requests when appropriate. A single-threaded, non-blocking
+\code{select()} event loop allows the proxy to manage multiple
+client and backend connections concurrently without waiting for
+one request to finish before processing another.
+
+\section{Communication Protocol}
+
+All communication between clients, the proxy, and backend servers
+uses TCP sockets. The application implements a subset of HTTP/1.1
+using textual request and response messages.
+
+\subsection*{Message 1: HTTP Request}
+
+\textbf{Direction:} Client $\rightarrow$ Proxy $\rightarrow$ Backend.
+
+\textbf{Encoding:} A textual request line containing the HTTP
+method, route, and protocol version, followed by header fields.
+Each line ends with CRLF (\verb|\r\n|), and the header section
+ends with \verb|\r\n\r\n|. An optional message body follows,
+with its size specified in bytes by the \code{Content-Length}
+header.
+
+\begin{verbatim}
+GET / HTTP/1.1
+Host: 127.0.0.1:8080
+X-Request-ID: example-001
+Connection: keep-alive
+\end{verbatim}
+
+\textbf{Semantics:} The proxy accumulates incoming bytes until
+a complete header and the declared request body are received.
+It parses the request, preserves an existing request ID or
+generates one if missing, and selects an eligible backend
+matching the requested route. The request is then forwarded
+through a separate TCP connection.
+
+\textbf{Error handling:} Incomplete messages remain buffered
+across event-loop iterations. Invalid request lines, content
+lengths, or request IDs produce a 400 response. Requests
+exceeding the available request buffer produce a 413 response.
+An unexpected client disconnect causes the connection to be
+closed and its resources released.
+
+\src{src/proxy\_connection.c:362--480;
+src/http.c:124--191.}
+
+\subsection*{Message 2: HTTP Response}
+
+\textbf{Direction:} Backend $\rightarrow$ Proxy $\rightarrow$ Client,
+or Proxy $\rightarrow$ Client for locally generated responses.
+
+\textbf{Encoding:} An HTTP status line containing the protocol
+version, numeric status code, and reason phrase, followed by
+headers and an optional body. The same CRLF framing is used.
+
+\begin{verbatim}
+HTTP/1.1 200 OK
+Content-Length: 14
+X-Request-ID: example-001
+Connection: close
+
+<html></html>
+\end{verbatim}
+
+\textbf{Semantics:} The proxy buffers the response until the
+complete header is available, associates the response with the
+original request ID, and forwards the response to the client.
+The content length is used to track body completion.
+Client-to-proxy connections may remain open for subsequent
+requests through HTTP keep-alive.
+
+If no backend supports the requested route, the proxy returns
+404 Not Found. If matching backends exist but none are eligible,
+it returns 503 Service Unavailable.
+
+\textbf{Error handling:} Malformed backend responses and
+unexpected backend failures are handled through the proxy's
+failure-handling logic. If a response has already started,
+the proxy avoids sending a second HTTP status line and closes
+the affected connection after handling remaining buffered data.
+
+\src{src/proxy\_connection.c:175--290, 542--668.}
+
+\subsection*{Message 3: Health Check}
+
+\textbf{Direction:} Proxy $\rightarrow$ Backend $\rightarrow$ Proxy.
+
+\textbf{Encoding:} An HTTP GET request targeting
+\code{/health}, followed by an HTTP response indicating the
+backend's health through its status code.
+
+\textbf{Semantics:} The proxy periodically probes each backend.
+Three consecutive failed probes mark a backend unhealthy,
+while two consecutive successful probes allow it to recover.
+Unhealthy backends are excluded from normal request routing.
+
+\textbf{Error handling:} Failed connections, unsuccessful
+responses, and probe timeouts are treated as health-check
+failures. Health probes use non-blocking socket operations so
+that monitoring does not interrupt application traffic.
+
+\src{src/health\_check.c:66--214;
+src/backend/server.c:371--376.}
+
+\subsection*{Message 4: Administrative Status Update}
+
+\textbf{Direction:} Administrative client $\rightarrow$ Backend
+$\rightarrow$ Administrative client.
+
+\textbf{Encoding:} An HTTP request containing the route
+\code{/admin?status=} followed by a backend status value.
+
+\textbf{Semantics:} The backend updates its operating mode to
+\code{HEALTHY}, \code{UNHEALTHY}, \code{SLOW}, or
+\code{APPLICATION\_FAILURE}. This allows different failure
+conditions to be demonstrated without restarting the backend.
+
+\textbf{Error handling:} Invalid status values produce a
+422 response, while valid updates produce a 200 response.
+
+\src{src/backend/server.c:358--394.}
+
+\section{Concurrency Model}
+
+\textbf{Architecture.}
+The application consists of a proxy process, multiple backend
+server processes, and one or more clients. The proxy creates
+a TCP listening socket on port 8080 using
+\code{socket()}, \code{bind()}, and \code{listen()}.
+Incoming connections are accepted and registered as
+non-blocking sockets.
+
+\src{src/socket.c:39--75;
+src/main.c:54--85;
+src/proxy\_connection.c:710--755.}
+
+\textbf{Event-driven concurrency.}
+The proxy uses \code{select()} to monitor its listening socket,
+client sockets, backend sockets, and active health-check
+connections. Read and write descriptor sets are reconstructed
+on each iteration according to the current connection states.
+
+Each client has an independent connection state, request and
+response buffers, byte offsets, and timeout information.
+The state machine separates request reception, backend
+connection establishment, request forwarding, response
+reception, response forwarding, and retry waiting.
+
+Consequently, a connection waiting for a backend response
+does not prevent other connections from progressing.
+The timeout passed to \code{select()} is calculated using
+the next pending deadline rather than blocking the event
+loop with a sleep operation.
+
+\src{src/main.c:17--117;
+src/proxy\_connection.c:670--708, 757--887.}
+
+\textbf{Overlapping clients.}
+The dedicated concurrent client program establishes five
+client connections and uses staggered request timing to
+create overlapping requests. The proxy maintains independent
+state for these connections, rather than serving each client
+to completion before accepting the next.
+
+The proxy supports up to 128 active client connections.
+Each backend also has a configurable connection limit.
+Route-aware round-robin selection distributes requests
+among eligible backends.
+
+\src{src/client/concurrent\_client.c:12, 65--94;
+src/load\_balancer.c:8--end;
+src/proxy\_connection.c:710--755.}
+
+\textbf{Backend processes.}
+The backend launcher reads the configuration file and uses
+\code{fork()} to create one process per configured backend.
+Each child operates its own listening socket. The parent
+waits for its children using \code{wait()} and releases the
+backend registry after they terminate.
+
+\src{src/backend/server.c:29--79.}
+
+\section{Error Handling}
+
+\textbf{Unexpected disconnects and partial I/O.}
+TCP reads and writes may transfer fewer bytes than requested.
+The proxy therefore maintains byte offsets across event-loop
+iterations. Temporary errors such as \code{EAGAIN},
+\code{EWOULDBLOCK}, and \code{EINTR} are handled without
+discarding buffered data. A zero-length read indicates that
+the peer has closed its connection.
+
+Connection cleanup closes the corresponding descriptors
+and updates active connection counters. The proxy also ignores
+\code{SIGPIPE} to prevent a disconnected peer from terminating
+the entire process.
+
+\src{src/proxy\_connection.c:87--173, 362--384, 511--668;
+src/main.c:54--85.}
+
+\textbf{Connection failures and timeouts.}
+Non-blocking backend connections are checked for asynchronous
+connection errors using \code{getsockopt()} with
+\code{SO\_ERROR}. Failed attempts are recorded and may trigger
+a retry through another eligible backend.
+
+Each backend attempt has a four-second timeout, while the
+overall backend request has a ten-second deadline.
+Up to two retries are scheduled using exponential backoff
+of 200 and 400 milliseconds, with additional random jitter.
+Retries are represented by timer-based connection states
+rather than blocking delays.
+
+An incomplete client request receives a 408 response after
+its request deadline. Exhausted backend attempts may produce
+503 or 504 responses, depending on the failure.
+
+\src{src/proxy\_connection.c:19--26, 209--252,
+490--509, 757--825.}
+
+\textbf{Backend failure isolation.}
+Passive health monitoring records connection failures,
+timeouts, and unsuccessful backend responses. After the
+configured failure threshold of five is reached, the circuit
+breaker opens and temporarily excludes the backend from
+normal routing.
+
+After a ten-second cooldown, the circuit enters a half-open
+state and permits a limited number of test requests.
+Successful tests allow the circuit to close, while another
+failure causes it to reopen.
+
+\src{src/health\_check.c:233--end;
+src/load\_balancer.c:43--end.}
+
+\textbf{Backpressure and observability.}
+When the active client limit is reached, the proxy attempts
+to return a 503 response and closes the excess connection.
+Request IDs associate requests, responses, errors, and retry
+events with the corresponding client operation. Completion
+logs include the request method, route, backend, response
+status, and elapsed time.
+
+\src{src/proxy\_connection.c:99--127, 710--755.}
+
+\section{Contributions}
+
+\textbf{Zhejun Luo:}
+Implemented the initial concurrent proxy event loop,
+non-blocking connection state machine, round-robin load
+balancing, connection limits, request forwarding, request ID
+propagation, and request logging. Refactored the proxy into
+separate modules, improved the Makefile and documentation,
+performed preliminary concurrency and failure tests, and
+prepared the project report.
+
+\textbf{Edwin [Last Name]:}
+Implemented the backend launcher, dedicated concurrent
+client, active and passive health monitoring, circuit breaker,
+route-specific backend selection, HTTP keep-alive, retry
+scheduling, dynamic event-loop deadlines, and graceful
+handling of in-flight requests during backend failures.
+Contributed to the initial project architecture, backend
+implementation, documentation, and subsequent refactoring.
+
+\end{document}
