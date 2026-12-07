@@ -292,3 +292,15 @@ void update_circuits(Backend *top) {
         }
     }
 }
+
+time_t circuit_next_timeout(Backend *top) {
+    time_t earliest = -1;
+    for (Backend *b = top; b != NULL; b = b->next) {
+        if (b->circuit == CIRCUIT_OPEN) {
+            if (earliest == -1 || b->circuit_reset_time < earliest) {
+                earliest = b->circuit_reset_time;
+            }
+        }
+    }
+    return earliest;
+}

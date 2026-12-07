@@ -1,422 +1,100 @@
-
 # CSC209 C Systems Programming A3 Project (Socket)
 
-## Overview
+A concurrent HTTP/1.1 reverse proxy implemented in C using non-blocking sockets and a single-threaded `select()` event loop.
 
-A concurrent HTTP reverse proxy implemented in C using non-blocking sockets and a select()-based event loop.
-
-The proxy accepts client requests, selects an available backend using round-robin scheduling, forwards requests and responses, and records request information using request IDs.
-
-See TODO.md for implementation progress and known limitations.
-
-## How to Run
-
-### 1. Build the Project
-
-Run the following commands from the project root:
-
-```bash
-make clean
-make
-```
-
-The build produces:
-
-- `src/main.out` - Reverse proxy
-- `src/backend/server.out` - Backend server
-- `src/client/simple_client.out` - Simple client
-
-The Makefile automatically tracks header dependencies.
-
-### 2. Start the Backend Servers
-
-From the project root, run:
-
-```bash
-./src/backend/server.out HEALTHY 8001 &
-./src/backend/server.out HEALTHY 8002 &
-./src/backend/server.out HEALTHY 8003 &
-```
-
-The ports must match the backend configuration in:
-
-```text
-config/backends.conf
-```
-
-Supported backend modes:
-
-| Mode | Description |
-| --- | --- |
-| HEALTHY | Normal backend responses |
-| SLOW | Delayed application responses |
-| UNHEALTHY | Failed health checks |
-| APPLICATION_FAILURE | Application-level 5xx responses |
-
+## How to run?
+Run `make clean && make` from the project root.
+Then run `./src/backend/server.out config/backends.conf`, `./src/main.out`, and `./src/client/concurrent_client.out` (or `./src/client/simple_client.out 127.0.0.1 8080`).
 The current demo sends the same backend response for all endpoints other than `/health` and `/admin?status=`.
-
-Automatic backend launching is planned but not yet implemented.
-
-### 3. Start the Reverse Proxy
-
-In a separate terminal, run:
-
-```bash
-./src/main.out
-```
-
-The proxy listens on port 8080.
-
-Keep this terminal open to observe request logs.
-
-### 4. Send a Request
-
-In another terminal:
-
-```bash
-curl -i http://127.0.0.1:8080/
-```
-
-With healthy backends running, the expected response is HTTP 200 with an X-Request-ID header.
-
-## Testing
-
-### Generated Request ID
-
-```bash
-curl -i http://127.0.0.1:8080/
-```
-
-The proxy generates an X-Request-ID when the client does not provide one.
-
-### Custom Request ID
-
-```bash
-curl -i \
-    -H "X-Request-ID: test-12345" \
-    http://127.0.0.1:8080/
-```
-
-The response should contain:
-
-```text
-X-Request-ID: test-12345
-```
-
-### Concurrent Requests
-
-Run the following using Bash or Zsh:
-
-```bash
-for i in {1..12}; do
-    curl -sS --max-time 15 \
-        -D - -o /dev/null \
-        -H "X-Request-ID: concurrent-$i" \
-        http://127.0.0.1:8080/ \
-        > /tmp/request-$i.log &
-done
-
-wait
-
-grep -Ei 'HTTP/|X-Request-ID:' \
-    /tmp/request-{1..12}.log
-```
-
-With healthy backends, all requests should return HTTP 200 with their corresponding request IDs.
-
-The proxy terminal should also display backend selection and request completion logs.
-
-This is a preliminary concurrency test. Slow-backend testing and the dedicated concurrent client program are still required to demonstrate overlapping non-blocking requests.
-
-### Service Unavailable
-
-Stop the backend processes started for this test while keeping the proxy running.
-
-Then run:
-
-```bash
-curl -i --max-time 15 \
-    -H "X-Request-ID: error-test-001" \
-    http://127.0.0.1:8080/
-```
-
-The expected response is:
-
-```text
-HTTP/1.1 503 Service Unavailable
-X-Request-ID: error-test-001
-Content-Length: 0
-Connection: close
-```
-
-Restart the backend servers before continuing normal testing.
-
-### Request Logging
-
-The proxy logs request information to stdout.
-
-Example:
-
-```text
-[Request test-12345] method=GET route=/ backend=127.0.0.1:8001 status=200 duration=0.85ms
-```
-
-The selected backend and duration will vary.
-
-## Project Structure
-
-```text
-src/
-├── main.c
-├── proxy_connection.c
-├── proxy_connection.h
-├── http.c
-├── http.h
-├── http_parser.c
-├── socket.c
-├── socket.h
-├── backend_registry.c
-├── backend_registry.h
-├── load_balancer.c
-├── load_balancer.h
-├── health_check.c
-├── backend/
-│   ├── server.c
-│   └── server.h
-└── client/
-    ├── simple_client.c
-    └── concurrent_client.c
-```
-
-### Module Responsibilities
-
-| Module | Responsibility |
-| --- | --- |
-| main.c | Initialization and select() event loop |
-| proxy_connection.c/h | Connection management, state machine, forwarding, deadlines, and logging |
-| http.c | Request ID and HTTP header manipulation |
-| http_parser.c | HTTP parsing |
-| http.h | HTTP structures and interfaces |
-| socket.c/h | Socket creation and utility functions |
-| backend_registry.c/h | Backend configuration and registry |
-| load_balancer.c/h | Round-robin backend selection |
-| health_check.c | Planned active health checks |
-
-## Current Implementation
-
-### Configuration
-
-| Parameter | Value |
-| --- | --- |
-| Proxy port | 8080 |
-| Listening backlog | 32 |
-| Maximum active clients | 128 |
-| Request buffer size | 8192 bytes |
-| Response buffer size | 8192 bytes |
-| Request deadline | 10 seconds |
-| select() timeout | 1 second |
-| Load balancing | Round-robin |
+`./src/backend/server.out config/backends.conf` reads from the configuration file and forks a server process for each backend listed, along with state flags `HEALTHY`, `UNHEALTHY`, `SLOW`, or `APPLICATION_FAILURE`.
+`UNHEALTHY` means to fail health checks, `SLOW` means to delay application route responses, and `APPLICATION_FAILURE` to send 5xx responses on every application-level route.
+`./src/client/concurrent_client.out` runs multiple concurrent connections at once (> 3) to demonstrate that they don't block each other.
 
 ### Backend Registry
-
-A static backend registry is read from a configuration file at startup.
-
-Each backend has a maximum connection capacity, health status, and circuit breaker state.
-
-The current implementation selects backends that:
-
-- Are marked HEALTHY.
-- Have a CLOSED circuit.
-- Have not reached their connection limit.
-
-Route-specific backend selection is planned but not yet implemented. All routes currently share the same backend pool.
-
-Dynamic backend registration and advanced load balancing algorithms are out of scope.
-
-### Connection State Machine
-
-Each active connection progresses through the following states:
-
-1. READING_REQUEST
-2. CONNECTING_BACKEND
-3. SENDING_REQUEST
-4. READING_RESPONSE
-5. SENDING_RESPONSE
-
-The proxy uses non-blocking socket operations and select() to determine when each connection is ready.
-
-Partial reads and writes are tracked across event loop iterations.
+A static backend registry is read from a configuration file (`config/backends.conf`). Dynamic backend registry is out of scope.
+Each backend entry has a maximum number of connections, as well as routes that it allows.
+The reverse proxy routes requests into a backend that accepts the request while using round-robin load balancing.
+Advanced load balancing algorithms are out of scope.
+In the case that the backend registry does not find the route, a default response (`404 Not Found`) is used.
 
 ### Request Protocol (Client -> Proxy & Proxy -> Server)
-
 A subset of HTTP/1.1:
-
 ```text
 METHOD ROUTE HTTP/1.1\r\n
 Host: <proxy/server IPv4 address>:<port>\r\n
-Content-Length: <body_bytes>\r\n
-X-Request-ID: <request_id>\r\n
-Connection: close\r\n
+Content-Length: <body_bytes>\r\n    (if body present)
+X-Request-ID: <request_id> (If there isn't one, the reverse proxy will create one)\r\n
+Connection: keep-alive or close\r\n (Client -> Proxy supports keeping the same TCP connection across HTTP requests)
 \r\n
-Optional body
+Body Text Here (Optional)\n
 ```
 
-Content-Length is required when a request contains a body.
-
-If X-Request-ID is missing, the proxy generates one.
-
-The current implementation buffers a complete request before forwarding it to a backend.
-
 ### Response Protocol (Server -> Proxy & Proxy -> Client)
-
 A subset of HTTP/1.1:
-
 ```text
 HTTP/1.1 <status_code> <reason>\r\n
 Content-Length: <body_bytes>\r\n
 X-Request-ID: <request_id>\r\n
-Connection: close\r\n
+Connection: keep-alive or close\r\n
 \r\n
-Optional body
+Body Text Here\n
 ```
+For the body text, servers may send JSON-like text e.g. `{status: ok}\n`.
 
-The proxy waits until the complete response header is received before forwarding it.
+Demo implementation: Backend handles GET requests with an optional body.
+`Transfer-Encoding: chunked` is not implemented, just `Content-Length` when there's body text.
 
-Response data can then be forwarded incrementally.
-
-The current implementation relies on backend connection closure to determine response completion.
+Clients can send multiple HTTP requests with the same TCP connection (`Connection: keep-alive`).
+Maintaining a connection pool between the reverse proxy and backend servers is out of scope.
+Reverse Proxy buffers the response from client and from server by waiting to send the header until the full header has been received, indicated by `\r\n\r\n`. Body text can be streamed immediately, and progress is kept track with `Content-Length`.
 
 ### Backpressure
-
-The proxy limits the number of active client connections to 128.
-
-Connections exceeding this limit are closed immediately.
-
-This limit is separate from the listening socket backlog.
-
-Per-backend connection limits are also enforced during backend selection.
-
-### Error Handling
-
-The proxy can generate HTTP error responses for invalid requests, oversized requests, unavailable backends, backend communication failures, and expired deadlines.
-
-Proxy-generated error responses include X-Request-ID, Content-Length, and Connection headers.
-
-### Current Limitations
-
-- One HTTP request per client connection.
-- No HTTP keep-alive or request pipelining.
-- No chunked transfer encoding.
-- Numeric IPv4 backend addresses only.
-- Requests must fit within the configured request buffer.
-- Complete response Content-Length validation is pending.
-- Request IDs generated by the proxy are process-local.
-- Duplicate incoming request ID validation is pending.
-- Active health checks, retries, circuit transitions, and graceful failover are not yet implemented.
-
-Maintaining a connection pool between the reverse proxy and backend servers is out of scope.
-
-## Planned Features
-
-### Route-Based Backend Selection
-
-Each backend should define the routes it accepts.
-
-The proxy should select an available backend matching the request route.
-
-If no route matches, a default response must be returned.
+If too many client connections are active beyond `N` concurrent connections (`MAX_CLIENTS = 128`), extra requests are rejected immediately with `503 Service Unavailable`. This is a different scope from the `listen()` backlog param.
 
 ### Active Health Checks
-
-Connections probe the backend's /health endpoint.
-
-After N consecutive failures, a backend is marked unhealthy until M consecutive successful probes occur.
+Connections that probe the backend's `/health` endpoint. If `N` (`3`) health checks fail, the server is marked `UNHEALTHY` until `M` (`2`) consecutive successes.
 
 ### Passive Health Checks and Circuit Breakers
+Once per-request timeouts, connection errors, and 5xx responses pass a certain threshold (`5`), the circuit trips to `OPEN`, waits for a cooldown timer (`10s`), then enters `HALF_OPEN` (lets `X` (`2`) real non-health test requests through). If all the test requests succeed, then the circuit closes. Otherwise, it opens again.
 
-Per-request timeouts, connection errors, and 5xx responses contribute to a failure threshold.
-
-The circuit breaker should transition between:
-
-- CLOSED
-- OPEN
-- HALF-OPEN
-
-After the cooldown period, up to X real non-health test requests are allowed.
-
-Successful test requests close the circuit. Failed test requests reopen it.
-
-Normal requests must not be sent to unhealthy or open backends.
-
-When all matching backends are unavailable, the proxy should return 503.
+**Do not send a backend more requests if `UNHEALTHY` OR `OPEN`, and up to `X` requests when `HALF_OPEN`.**
+When all matching backends are unhealthy/open/full, send a `503` directly from the proxy.
 
 ### Timeouts
-
-The intended timeout model includes:
-
-- An overall request timeout covering retries and backoff.
-- A per-attempt backend timeout.
-- A stalled-client request timeout.
-
-Timeout checks must remain non-blocking.
-
-Idle timeouts for keep-alive connections are currently out of scope.
+The following timeouts are utilized to improve latency:
+- An overall timeout (`10s`) for a valid response from a server (including retries + backoff) so it doesn't just keep trying on more backends after retrying enough times.
+- A per-request timeout (`4s`) that indicates when an individual request / backend attempt fails when taking too long.
+- When a client never finishes their request during an interval (`10s`), send `408 Request Timeout` and close.
+- Idle keep-alive connections time out and close cleanly after `15s` of inactivity (without sending a `408`).
+All timeouts are non-blocking using monotonic timer variables.
 
 ### Retries
-
-Up to two retries with exponential backoff and jitter.
-
-Retries must respect the overall request deadline and must not block the event loop.
+Up to 2 retries with exponential backoff (`200ms`, `400ms`) + jitter (`0–100ms`), bounded by the overall request timeout.
 
 ### In-flight Requests and Graceful Draining
-
-When a backend becomes unhealthy or its circuit opens:
-
-- Stop assigning new requests to that backend.
-- If response headers have not been sent, attempt failover within the overall request deadline.
-- If response headers have already been sent, flush remaining buffered data where possible, close the associated connections, and log the failure.
-- Handle disconnected, reset, and stalled backend connections appropriately.
+Graceful draining is used when a backend is marked `UNHEALTHY` or `OPEN`.
+This means to stop sending new requests to the backend, and handle in-flight requests:
+- If response headers haven't been sent to the client yet, fail over to another backend if the overall request timer has not expired.
+- If response headers have already been sent to the client:
+  - If the backend disconnects or resets, immediately send everything left in the buffer, close both server and client sockets, and log the failure.
+  - If the backend stalls without finishing, wait for the per-request OR overall timeout to expire, send everything left in the buffer, close the client, and log the failure.
 
 ### Observability
+- Each event and error is printed to `stdout`. In addition, `X-Request-ID` propagates through so events have an associated client request (`[Request <id>]`).
 
-All request-related events and errors should be logged to stdout with their associated request IDs.
+### `select()` and the Reverse Proxy Loop
+Computes the `select()` timeout dynamically based on the next expiring timeout (next active health-check probe, circuit cooldown expiration, per-request timeout, overall request timeout, retry timer, or stalled-client timeout).
+Recomputes `maxfd` and updates `fd_set` for new descriptors and closed descriptors each iteration.
 
-Logging should also cover future health checks, retries, circuit transitions, and failover events.
+### Failure Cases Handled
+1. **Unexpected client or backend disconnects**: `read() <= 0` and `write() <= 0` are checked across `proxy_connection.c`, `health_check.c`, `server.c`, and `concurrent_client.c`, with `signal(SIGPIPE, SIG_IGN)` enabled so writing to a closed peer never kills the proxy or backend. Sockets are closed, connection counters are decremented.
+2. **Partial reads and writes**: Every `read()` and `write()`/`send()` tracks byte offsets (`request_sent`, `response_sent`, `req_len_sent`, `resp_len`) across `select()` iterations (and `send_all()` in `server.c`), handling `EAGAIN`/`EWOULDBLOCK`/`EINTR` without blocking or losing data.
+3. **Connection refused & stalled/slow backends**: Non-blocking `connect()` checks both immediate errors and asynchronous `getsockopt(..., SO_ERROR, ...)` completion. Refused connections and `4s` per-attempt timeouts record passive failures, schedule non-blocking retries/failover, trip circuit breakers, and return `503`/`504` when exhausted.
+4. **Malformed input**: Invalid HTTP request lines, missing `Host`, invalid `Content-Length`, or invalid `X-Request-ID` return `400 Bad Request`; oversized bodies return `413 Content Too Large`; malformed backend responses return `502 Bad Gateway`; invalid `/admin?status=` updates return `422`; malformed `config/backends.conf` entries free allocated memory and exit cleanly.
 
-### Dynamic select() Timeout
+### Contribution Guideline
+Function docstrings for interface purposes must be placed in header files using Doxygen documentation style (look at `src/http.h` for an example).
+In `*.c` files, comments should be added for documentation and clarifications of implementation decisions.
+Split up into helpers and use constants whenever possible.
 
-The select() timeout should eventually be calculated using the next expiring timer:
-
-- Active health-check probe.
-- Circuit cooldown expiration.
-- Per-attempt timeout.
-- Overall request timeout.
-- Retry timer.
-- Stalled-client timeout.
-
-The event loop must recompute maxfd and update descriptor sets as connections change.
-
-## Contribution Guidelines
-
-- Use K&R-style brace formatting.
-- Use four spaces for indentation.
-- Follow the shared .clang-format configuration.
-- Place public interface documentation in header files using Doxygen style.
-- Document internal helpers and implementation decisions in source files.
-- Split large functions into focused helpers.
-- Use named constants where appropriate.
-- Update TODO.md and the changelog when completing tasks.
-- Compile and test changes before submitting them for review.
-
-To format modified source files:
-
-```bash
-clang-format -i src/main.c \
-    src/proxy_connection.c \
-    src/proxy_connection.h \
-    src/http.c src/http.h
-```
-
-Do not commit generated .o, .d, or .out files.
-
-See TODO.md for task progress and implementation history.
+**Check out [TODO.md](TODO.md) for tasks and update changelog when necessary.**

@@ -138,10 +138,16 @@ int main() {
                 curr_client = &clients[i];
                 ssize_t n;
                 if ((n = send(curr_client->fd, curr_client->req_buf + curr_client->req_len_sent, 
-                    curr_client->req_len - curr_client->req_len_sent, 0)) < 0) {
-                    perror("send");
+                    curr_client->req_len - curr_client->req_len_sent, 0)) <= 0) {
+                    if (n < 0) {
+                        perror("send");
+                    } else {
+                        fprintf(stderr, "Client %d: send returned 0\n", curr_client->id);
+                    }
                     close(curr_client->fd);
-                    exit(1);
+                    curr_client->state = DONE;
+                    remaining--;
+                    continue;
                 }
                 curr_client->req_len_sent = curr_client->req_len_sent + n;
                 if (curr_client->req_len_sent == curr_client->req_len) {
@@ -150,8 +156,16 @@ int main() {
             }
             else if (FD_ISSET(clients[i].fd, &rset)) {
                 curr_client = &clients[i];
+                int room = (int)sizeof(curr_client->resp_buf) - curr_client->resp_len - 1;
+                if (room <= 0) {
+                    fprintf(stderr, "Client %d: response buffer full\n", curr_client->id);
+                    close(curr_client->fd);
+                    curr_client->state = DONE;
+                    remaining--;
+                    continue;
+                }
                 ssize_t n;
-                if ((n = read(curr_client->fd, curr_client->resp_buf + curr_client->resp_len, sizeof(curr_client->resp_buf) - curr_client->resp_len - 1)) < 0) {
+                if ((n = read(curr_client->fd, curr_client->resp_buf + curr_client->resp_len, room)) < 0) {
                     remaining += -1;
                     curr_client->state = DONE;
                     perror("read");

@@ -16,12 +16,19 @@
 #include "constants.h"
 #include "health_check.h"
 
-#define REQUEST_TIMEOUT 10
+#define CLIENT_READ_TIMEOUT_MS 10000
+#define KEEP_ALIVE_IDLE_TIMEOUT_MS 15000
+#define PER_ATTEMPT_TIMEOUT_MS 4000
+#define OVERALL_REQUEST_TIMEOUT_MS 10000
+#define MAX_RETRIES 2
+#define RETRY_BASE_BACKOFF_MS 200
+#define RETRY_JITTER_MS 100
 #define MAX_CLIENTS 128
 
 typedef enum {
     UNUSED,
     READING_REQUEST,
+    RETRY_WAIT,
     CONNECTING_BACKEND,
     SENDING_REQUEST,
     READING_RESPONSE,
@@ -44,6 +51,7 @@ typedef struct {
 
     int response_started;
     bool keep_alive;
+    bool is_keep_alive_idle;
 
     char request_id[HTTP_REQUEST_ID_SIZE];
     char method[HTTP_METHOD_SIZE];
@@ -55,12 +63,21 @@ typedef struct {
     int status_code;
     struct timespec start_time;
 
-    time_t deadline;
+    long long overall_deadline_ms;
+    long long attempt_deadline_ms;
+    long long retry_at_ms;
+    int retry_count;
 } Client;
 
 static Client clients[FD_SETSIZE];
 static int active_clients = 0;
 static unsigned long long next_request_id = 1;
+
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
 
 /**
  * @brief Closes the backend socket and releases its connection slot.
@@ -80,18 +97,26 @@ static void close_backend(Client *client) {
 }
 
 static void log_request_completion(const Client *client) {
+    if (client->method[0] == '\0' && client->status_code == 0 && client->request_len == 0) {
+        return; // clean idle disconnect (e.g., after keep-alive)
+    }
+
     struct timespec end_time;
     clock_gettime(CLOCK_MONOTONIC, &end_time);
 
     double duration = (end_time.tv_sec - client->start_time.tv_sec) * 1000.0 +
                       (end_time.tv_nsec - client->start_time.tv_nsec) / 1000000.0;
 
-    printf("[Request %s] method=%s route=%s "
-           "backend=%s:%d status=%d duration=%.2fms\n",
-           client->request_id, client->method[0] ? client->method : "-",
-           client->route[0] ? client->route : "-",
-           client->backend_host[0] ? client->backend_host : "-", client->backend_port,
-           client->status_code, duration);
+    if (client->backend_host[0] != '\0') {
+        printf("[Request %s] method=%s route=%s backend=%s:%d status=%d duration=%.2fms\n",
+               client->request_id, client->method[0] ? client->method : "-",
+               client->route[0] ? client->route : "-", client->backend_host, client->backend_port,
+               client->status_code, duration);
+    } else {
+        printf("[Request %s] method=%s route=%s backend=- status=%d duration=%.2fms\n",
+               client->request_id, client->method[0] ? client->method : "-",
+               client->route[0] ? client->route : "-", client->status_code, duration);
+    }
 
     fflush(stdout);
 }
@@ -110,9 +135,11 @@ static void reset_client_for_next_request(int fd) {
     memset(client, 0, sizeof(*client));
     client->state = READING_REQUEST;
     client->backendfd = -1;
+    client->is_keep_alive_idle = true;
     snprintf(client->request_id, sizeof(client->request_id), "%06llu", next_request_id++);
     clock_gettime(CLOCK_MONOTONIC, &client->start_time);
-    client->deadline = time(NULL) + REQUEST_TIMEOUT;
+    client->attempt_deadline_ms = now_ms() + KEEP_ALIVE_IDLE_TIMEOUT_MS;
+    client->overall_deadline_ms = 0;
 }
 
 /**
@@ -168,7 +195,60 @@ static void error_response(int fd, int code, const char *reason) {
 
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
-    client->deadline = time(NULL) + REQUEST_TIMEOUT;
+    client->attempt_deadline_ms = now_ms() + CLIENT_READ_TIMEOUT_MS;
+    client->overall_deadline_ms = 0;
+}
+
+/**
+ * @brief Handles a backend failure with bounded retries/failover or graceful draining flush.
+ *
+ * @param fd The active client socket descriptor.
+ * @param fallback_code HTTP status code to return if retries are exhausted.
+ * @param fallback_reason HTTP reason phrase for fallback_code.
+ */
+static void handle_backend_failure(int fd, int fallback_code, const char *fallback_reason) {
+    Client *client = &clients[fd];
+
+    if (client->backend != NULL) {
+        record_backend_failure(client->backend);
+        close_backend(client);
+    }
+
+    if (client->response_started) {
+        int remaining = client->response_len - client->response_sent;
+        client->keep_alive = false;
+        if (remaining > 0) {
+            printf("[Request %s] Backend failed mid-response; flushing %d remaining bytes\n",
+                   client->request_id, remaining);
+            client->state = SENDING_RESPONSE;
+            client->attempt_deadline_ms = now_ms() + CLIENT_READ_TIMEOUT_MS;
+        } else {
+            printf("[Request %s] Backend failed after headers sent; closing client\n",
+                   client->request_id);
+            close_client(fd);
+        }
+        return;
+    }
+
+    long long now = now_ms();
+    if (client->retry_count < MAX_RETRIES && now < client->overall_deadline_ms) {
+        long long backoff =
+            (RETRY_BASE_BACKOFF_MS << client->retry_count) + (rand() % (RETRY_JITTER_MS + 1));
+        if (now + backoff < client->overall_deadline_ms) {
+            client->retry_count++;
+            client->retry_at_ms = now + backoff;
+            client->request_sent = 0;
+            client->response_len = 0;
+            client->response_sent = 0;
+            client->state = RETRY_WAIT;
+            printf("[Request %s] Scheduling retry %d/%d in %lldms (%d %s)\n",
+                   client->request_id, client->retry_count, MAX_RETRIES, backoff,
+                   fallback_code, fallback_reason);
+            return;
+        }
+    }
+
+    error_response(fd, fallback_code, fallback_reason);
 }
 
 /**
@@ -200,7 +280,8 @@ static void default_response(int fd) {
 
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
-    client->deadline = time(NULL) + REQUEST_TIMEOUT;
+    client->attempt_deadline_ms = now_ms() + CLIENT_READ_TIMEOUT_MS;
+    client->overall_deadline_ms = 0;
 }
 
 /**
@@ -251,7 +332,7 @@ static void start_backend(int fd, Backend *backend) {
     if (result < 0 && errno != EINPROGRESS) {
         close(soc);
         record_backend_failure(backend);
-        error_response(fd, 503, "Service Unavailable");
+        handle_backend_failure(fd, 503, "Service Unavailable");
         return;
     }
 
@@ -259,6 +340,7 @@ static void start_backend(int fd, Backend *backend) {
     client->backend = backend;
 
     backend->active_connections++;
+    client->attempt_deadline_ms = now_ms() + PER_ATTEMPT_TIMEOUT_MS;
 
     if (result == 0)
         client->state = SENDING_REQUEST;
@@ -299,6 +381,12 @@ static void read_request(int fd, Backend *head) {
     if (n == 0) {
         close_client(fd);
         return;
+    }
+
+    if (client->is_keep_alive_idle) {
+        client->is_keep_alive_idle = false;
+        clock_gettime(CLOCK_MONOTONIC, &client->start_time);
+        client->attempt_deadline_ms = now_ms() + CLIENT_READ_TIMEOUT_MS;
     }
 
     client->request_len += n;
@@ -377,6 +465,9 @@ static void read_request(int fd, Backend *head) {
         return;
     }
 
+    client->overall_deadline_ms = now_ms() + OVERALL_REQUEST_TIMEOUT_MS;
+    client->retry_count = 0;
+
     Backend *backend = select_backend(head, client->route);
 
     if (backend == NULL) {
@@ -403,8 +494,7 @@ static void finish_connect(int fd) {
     socklen_t len = sizeof(error);
 
     if (getsockopt(client->backendfd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error != 0) {
-        record_backend_failure(client->backend);
-        error_response(fd, 503, "Service Unavailable");
+        handle_backend_failure(fd, 503, "Service Unavailable");
         return;
     }
 
@@ -427,15 +517,13 @@ static void send_request(int fd) {
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             return;
-        record_backend_failure(client->backend);
-        error_response(fd, 502, "Bad Gateway");
+        handle_backend_failure(fd, 502, "Bad Gateway");
         return;
     }
 
     if (n == 0) {
         fprintf(stderr, "[Request %s] Backend write returned zero\n", client->request_id);
-        record_backend_failure(client->backend);
-        error_response(fd, 502, "Bad Gateway");
+        handle_backend_failure(fd, 502, "Bad Gateway");
         return;
     }
     client->request_sent += n;
@@ -471,17 +559,15 @@ static void read_response(int fd) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return;
         }
-        record_backend_failure(client->backend);
         fprintf(stderr, "[Request %s] Backend read failed: %s\n", client->request_id,
                 strerror(errno));
-        error_response(fd, 502, "Bad Gateway");
+        handle_backend_failure(fd, 502, "Bad Gateway");
         return;
     }
 
     if (n == 0) {
         if (!client->response_started) {
-            record_backend_failure(client->backend);
-            error_response(fd, 502, "Bad Gateway");
+            handle_backend_failure(fd, 502, "Bad Gateway");
         } else if (client->keep_alive) {
             reset_client_for_next_request(fd);
         } else {
@@ -503,11 +589,14 @@ static void read_response(int fd) {
 
         if (sscanf(client->response, "HTTP/%*s %d", &client->status_code) != 1 ||
             client->status_code < 100 || client->status_code > 599) {
-            record_backend_failure(client->backend);
-            error_response(fd, 502, "Bad Gateway");
+            handle_backend_failure(fd, 502, "Bad Gateway");
             return;
         }
         if (client->status_code >= 500) {
+            if (client->retry_count < MAX_RETRIES && now_ms() < client->overall_deadline_ms) {
+                handle_backend_failure(fd, client->status_code, "Service Unavailable");
+                return;
+            }
             record_backend_failure(client->backend);
         } else {
             record_backend_success(client->backend);
@@ -656,7 +745,8 @@ void proxy_accept_client(int listenfd) {
 
             clock_gettime(CLOCK_MONOTONIC, &client->start_time);
 
-            client->deadline = time(NULL) + REQUEST_TIMEOUT;
+            client->attempt_deadline_ms = now_ms() + CLIENT_READ_TIMEOUT_MS;
+            client->overall_deadline_ms = 0;
             active_clients++;
 
             printf("[Request %s] Client connected: fd=%d\n", client->request_id, fd);
@@ -665,34 +755,79 @@ void proxy_accept_client(int listenfd) {
 }
 
 void proxy_process_connections(fd_set *read_fds, fd_set *write_fds, Backend *head) {
+    long long now = now_ms();
+
     for (int fd = 0; fd < FD_SETSIZE; fd++) {
         Client *client = &clients[fd];
 
         if (client->state == UNUSED)
             continue;
 
-        if (time(NULL) >= client->deadline) {
-            if (client->state == SENDING_RESPONSE) {
+        if (client->state == READING_REQUEST) {
+            if (now >= client->attempt_deadline_ms) {
+                if (client->is_keep_alive_idle) {
+                    printf("[Request %s] Keep-alive idle timeout expired; closing fd=%d\n",
+                           client->request_id, fd);
+                    close_client(fd);
+                } else {
+                    error_response(fd, 408, "Request Timeout");
+                }
+                continue;
+            }
+            if (FD_ISSET(fd, read_fds))
+                read_request(fd, head);
+            continue;
+        }
+
+        if (client->state == RETRY_WAIT) {
+            if (now >= client->overall_deadline_ms) {
+                error_response(fd, 504, "Gateway Timeout");
+            } else if (now >= client->retry_at_ms) {
+                Backend *backend = select_backend(head, client->route);
+                if (backend == NULL) {
+                    handle_backend_failure(fd, 503, "Service Unavailable");
+                } else {
+                    start_backend(fd, backend);
+                }
+            }
+            continue;
+        }
+
+        if (client->state == SENDING_RESPONSE) {
+            if (now >= client->attempt_deadline_ms) {
                 close_client(fd);
+                continue;
             }
-            else if (client->state == READING_REQUEST) {
-                error_response(fd, 408, "Request Timeout");
-            }
-            else {
+            if (FD_ISSET(fd, write_fds))
+                send_response(fd);
+            continue;
+        }
+
+        if (client->overall_deadline_ms > 0 && now >= client->overall_deadline_ms) {
+            printf("[Request %s] Overall request timeout expired\n", client->request_id);
+            if (client->backend != NULL) {
                 record_backend_failure(client->backend);
+                close_backend(client);
+            }
+            if (client->response_started && client->response_len > client->response_sent) {
+                client->keep_alive = false;
+                client->state = SENDING_RESPONSE;
+                client->attempt_deadline_ms = now + CLIENT_READ_TIMEOUT_MS;
+            } else {
                 error_response(fd, 504, "Gateway Timeout");
             }
+            continue;
+        }
+
+        if (now >= client->attempt_deadline_ms) {
+            printf("[Request %s] Per-attempt backend timeout expired\n", client->request_id);
+            handle_backend_failure(fd, 504, "Gateway Timeout");
             continue;
         }
 
         int backendfd = client->backendfd;
 
         switch (client->state) {
-        case READING_REQUEST:
-            if (FD_ISSET(fd, read_fds))
-                read_request(fd, head);
-            break;
-
         case CONNECTING_BACKEND:
             if (FD_ISSET(backendfd, write_fds))
                 finish_connect(fd);
@@ -708,15 +843,47 @@ void proxy_process_connections(fd_set *read_fds, fd_set *write_fds, Backend *hea
                 read_response(fd);
             break;
 
-        case SENDING_RESPONSE:
-            if (FD_ISSET(fd, write_fds))
-                send_response(fd);
-            break;
-
         default:
             break;
         }
     }
+}
+
+long long proxy_next_timeout_ms(void) {
+    long long now = now_ms();
+    long long earliest = -1;
+
+    for (int fd = 0; fd < FD_SETSIZE; fd++) {
+        Client *client = &clients[fd];
+        if (client->state == UNUSED) {
+            continue;
+        }
+
+        long long target = -1;
+        if (client->state == RETRY_WAIT) {
+            target = client->retry_at_ms;
+            if (client->overall_deadline_ms > 0 && client->overall_deadline_ms < target) {
+                target = client->overall_deadline_ms;
+            }
+        } else {
+            target = client->attempt_deadline_ms;
+            if (client->overall_deadline_ms > 0 && client->overall_deadline_ms < target) {
+                target = client->overall_deadline_ms;
+            }
+        }
+
+        if (target >= 0) {
+            long long rem = target - now;
+            if (rem < 0) {
+                rem = 0;
+            }
+            if (earliest == -1 || rem < earliest) {
+                earliest = rem;
+            }
+        }
+    }
+
+    return earliest;
 }
 
 void proxy_close_all(void) {

@@ -33,16 +33,16 @@
    - [x] Exclude unhealthy, draining, open, and full backends.
    - [x] Implement half-open test requests.
 
-9. [ ] Implement per-request (single attempt) timeouts and overall request timeouts (including retries and backoff) without blocking the `select()` loop.
+9. [x] Implement per-request (single attempt) timeouts and overall request timeouts (including retries and backoff) without blocking the `select()` loop.
    - [x] Implement non-blocking deadline checks.
    - [x] Implement client request and gateway timeout responses.
-   - [ ] Separate per-attempt and overall request deadlines.
-   - [ ] Integrate retry and backoff timers.
-   - [ ] Compute dynamic select() timeouts.
+   - [x] Separate per-attempt and overall request deadlines.
+   - [x] Integrate retry and backoff timers.
+   - [x] Compute dynamic select() timeouts.
 
-10. [ ] Implement bounded retries (up to `2` retries with exponential backoff + jitter) using non-blocking timer checks in the `select()` loop, determined by both retry count and the overall request timeout.
+10. [x] Implement bounded retries (up to `2` retries with exponential backoff + jitter) using non-blocking timer checks in the `select()` loop, determined by both retry count and the overall request timeout.
 
-11. [ ] Implement graceful draining / in-flight handling when a backend becomes `UNHEALTHY` or `OPEN`: stop new requests to that backend; if client response headers are not yet sent and the overall timer has not expired, fail over to another backend; if headers were already sent, flush remaining buffered bytes, close sockets (immediately on disconnect/reset, or after timeout on stall), and log the failure.
+11. [x] Implement graceful draining / in-flight handling when a backend becomes `UNHEALTHY` or `OPEN`: stop new requests to that backend; if client response headers are not yet sent and the overall timer has not expired, fail over to another backend; if headers were already sent, flush remaining buffered bytes, close sockets (immediately on disconnect/reset, or after timeout on stall), and log the failure.
 
 13. [X] Create a launcher program/script to start the backend servers defined in `config/backends.conf` with their status modes (`HEALTHY`, `SLOW`, `UNHEALTHY`, `APPLICATION_FAILURE`) which should be read from the config file.
 
@@ -150,3 +150,4 @@ Note that this uses getsockopt() and O_NONBLOCK, solution provided by Google Gem
 - Added per-backend `routes=` parsing in `src/backend_registry.c` and `config/backends.conf`, route-aware round-robin selection in `src/load_balancer.c`, and a default `404 Not Found` response in `src/proxy_connection.c` for unmatched routes.
 - Updated `proxy_accept_client` in `src/proxy_connection.c` to return an immediate `503 Service Unavailable`.
 - Added client-to-proxy HTTP/1.1 `Connection: keep-alive` support in proxy.
+- Implemented separate per-attempt and overall request deadlines, dynamic `select()` timeout calculation, non-blocking retries (`RETRY_WAIT`, up to 2 retries with exponential backoff + jitter), and graceful draining.

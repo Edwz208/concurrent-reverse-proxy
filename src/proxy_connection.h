@@ -34,6 +34,13 @@ void proxy_accept_client(int listenfd);
 void proxy_process_connections(fd_set *read_fds, fd_set *write_fds, Backend *head);
 
 /**
+ * @brief Computes milliseconds until the earliest client deadline or retry timer.
+ *
+ * @return Milliseconds until the next timeout (>= 0), or -1 if no active client timers exist.
+ */
+long long proxy_next_timeout_ms(void);
+
+/**
  * @brief Closes all active client and backend connections.
  */
 void proxy_close_all(void);

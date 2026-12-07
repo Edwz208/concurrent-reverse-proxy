@@ -12,9 +12,48 @@
 #include "health_check.h"
 
 #define BACKLOG 32
+#define DEFAULT_SELECT_TIMEOUT_MS 5000
+
+static struct timeval compute_select_timeout(Backend *head, HealthProbe *probes) {
+    long long min_ms = DEFAULT_SELECT_TIMEOUT_MS;
+    time_t now = time(NULL);
+
+    long long proxy_ms = proxy_next_timeout_ms();
+    if (proxy_ms >= 0 && proxy_ms < min_ms) {
+        min_ms = proxy_ms;
+    }
+
+    time_t next_health = health_check_next_timeout(probes);
+    if (next_health >= 0) {
+        long long rem_ms = (long long)(next_health - now) * 1000LL;
+        if (rem_ms < 0) {
+            rem_ms = 0;
+        }
+        if (rem_ms < min_ms) {
+            min_ms = rem_ms;
+        }
+    }
+
+    time_t next_circuit = circuit_next_timeout(head);
+    if (next_circuit >= 0) {
+        long long rem_ms = (long long)(next_circuit - now) * 1000LL;
+        if (rem_ms < 0) {
+            rem_ms = 0;
+        }
+        if (rem_ms < min_ms) {
+            min_ms = rem_ms;
+        }
+    }
+
+    struct timeval tv;
+    tv.tv_sec = min_ms / 1000;
+    tv.tv_usec = (min_ms % 1000) * 1000;
+    return tv;
+}
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
+    srand((unsigned int)time(NULL));
 
     Backend *head = add_backends_from_config("config/backends.conf");
 
@@ -56,19 +95,9 @@ int main(void) {
 
         int maxfd = proxy_prepare_fds(&read_fds, &write_fds, listenfd);
 
-        struct timeval timeout = {1, 0};
         update_circuits(head);
         health_check_add_fds(probes, &read_fds, &write_fds, &maxfd);
-        time_t next_health = health_check_next_timeout(probes);
-        if (next_health >= 0) {
-            time_t rem = next_health - time(NULL);
-            if (rem < 0) {
-                rem = 0;
-            }
-            if (rem < timeout.tv_sec) {
-                timeout.tv_sec = rem;
-            }
-        }
+        struct timeval timeout = compute_select_timeout(head, probes);
         int ready = select(maxfd + 1, &read_fds, &write_fds, NULL, &timeout);
 
         if (ready < 0) {

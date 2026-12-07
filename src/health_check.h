@@ -47,5 +47,6 @@ time_t health_check_next_timeout(HealthProbe *top);
 void record_backend_success(Backend *b);
 void record_backend_failure(Backend *b);
 void update_circuits(Backend *top);
+time_t circuit_next_timeout(Backend *top);
 
 #endif

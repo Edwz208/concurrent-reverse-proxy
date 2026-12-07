@@ -22,6 +22,7 @@ static struct client *remove_client(struct client *top, int fd);
 static int handle_client(struct client *p);
 static int bind_and_listen(int port);
 static char *determine_server_response(struct client *p);
+static int send_all(int fd, const char *buf, size_t len);
 
 static Backend *backend;
 
@@ -44,8 +45,8 @@ int main(int argc, char *argv[]) {
     fd_set rset;
 
     backend = top;
-    int i = 0;
     while (backend != NULL) {
+        fflush(stdout);
         pid_t pid = fork();
         if (pid == -1) {
             perror("fork failed");
@@ -55,13 +56,13 @@ int main(int argc, char *argv[]) {
             break;
         }
         else {
-            printf("PID %d Backend %d: %s:%d, %s\n", 
-                pid, i, backend->host, backend->port, healthtostr(backend->status));
+            printf("PID %d Backend %s:%d, %s\n", 
+                pid, backend->host, backend->port, healthtostr(backend->status));
             backend = backend->next;
-            i += 1;
         }
     }
     if (backend == NULL) {
+        printf("\n");
         signal(SIGINT, SIG_IGN);
         while (wait(NULL) > 0) {
             ; // wait for all children to exit
@@ -69,6 +70,8 @@ int main(int argc, char *argv[]) {
         free_backends(top);
         exit(0);
     }
+
+    signal(SIGPIPE, SIG_IGN);
 
     int listenfd = bind_and_listen(backend->port); // sets up a listening socket
     if (listenfd < 0) {
@@ -135,10 +138,13 @@ int main(int argc, char *argv[]) {
          * If FD_ISSET returns true, then we can do what we want with that file descriptor.
          */
         if (FD_ISSET(listenfd, &rset)) { // FD_ISSET returns true if listenfd is ready
-            printf("a new client is connecting\n");
             len = sizeof(q);
             if ((clientfd = accept(listenfd, (struct sockaddr *)&q, &len)) < 0) {
                 perror("accept");
+                continue;
+            }
+            if (clientfd >= FD_SETSIZE) {
+                close(clientfd);
                 continue;
             }
 
@@ -150,7 +156,7 @@ int main(int argc, char *argv[]) {
             if (clientfd > maxfd) {
                 maxfd = clientfd;
             }
-            printf("connection from %s\n", inet_ntoa(q.sin_addr));
+            printf("[Backend %d] Successful client connection from %s with fd %d\n", backend->port, inet_ntoa(q.sin_addr), clientfd);
             head = add_client(head, clientfd, q.sin_addr);
         }
 
@@ -189,9 +195,10 @@ int main(int argc, char *argv[]) {
             if (backend->status == SLOW && p->state == READING_BODY && time(NULL) >= p->time_of_response) {
                 char *response = determine_server_response(p);
                 if (response != NULL) {
-                    if (send(p->fd, response, strlen(response), 0) == -1) {
+                    if (send_all(p->fd, response, strlen(response)) == -1) {
                         perror("send");
                     }
+                    printf("[Backend %d] Response: \n%s\n", backend->port, response);
                     int tmp_fd = p->fd;
                     head = remove_client(head, p->fd);
                     FD_CLR(tmp_fd, &allset);
@@ -212,7 +219,11 @@ int main(int argc, char *argv[]) {
 
 // Need to deal with closing connections vs persisting
 int handle_client(struct client *p) {
-    int bytes_read = read(p->fd, &p->buf[p->buf_len], REQ_BUF_SIZE - p->buf_len - 1);
+    int room = REQ_BUF_SIZE - p->buf_len - 1;
+    if (room <= 0) {
+        return -1;
+    }
+    int bytes_read = read(p->fd, &p->buf[p->buf_len], room);
 
     if (bytes_read > 0) {
         p->buf_len += bytes_read;
@@ -220,7 +231,6 @@ int handle_client(struct client *p) {
 
         if (strstr(p->buf, "\r\n\r\n") != NULL && p->state == READING_HEADERS) {
             p->state = READING_BODY;
-            printf("------HEADER--------\n");
             int after = find_header_end(p->buf, p->buf_len);
             if (after < 0) {
                 return -1;
@@ -235,11 +245,12 @@ int handle_client(struct client *p) {
 
             p->buf_len = body_bytes_left;
             p->buf[p->buf_len] = '\0';
-            printf("%s\n", p->header_buf);
-            printf("------BODY--------\n");
+            printf("[Backend %d] Received Request\n%s", backend->port, p->header_buf);
         }
         if (p->state == READING_BODY) {
-            printf("%s\n", p->buf);
+            if (p->buf_len != 0) {  
+                printf("%s\n", p->buf);
+            }
 
             char *response = determine_server_response(p);
 
@@ -247,11 +258,11 @@ int handle_client(struct client *p) {
                 return 5;
             }
 
-            if (send(p->fd, response, strlen(response), 0) == -1) {
+            if (send_all(p->fd, response, strlen(response)) == -1) {
                 perror("send");
                 return -1;
             }
-
+            printf("[Backend %d] Response: %s", backend->port, response);
             return 0;
         }
 
@@ -264,6 +275,24 @@ int handle_client(struct client *p) {
         perror("read");
         return -1;
     }
+}
+
+static int send_all(int fd, const char *buf, size_t len) {
+    size_t total = 0;
+    while (total < len) {
+        ssize_t n = send(fd, buf + total, len - total, 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            return -1;
+        }
+        total += (size_t)n;
+    }
+    return 0;
 }
 
 static int bind_and_listen(int server_port) {
@@ -290,7 +319,6 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
         exit(1);
     }
 
-    printf("Adding client %s\n", inet_ntoa(addr));
     p->time_of_response = 0;
     if (backend->status == SLOW) {
         p->time_of_response = time(NULL) + 5;
@@ -317,7 +345,7 @@ static struct client *remove_client(struct client *top, int fd) {
     // This avoids a special case for removing the head of the list
     if (*p) {
         struct client *t = (*p)->next;
-        printf("Removing client %d %s\n", fd, inet_ntoa((*p)->ipaddr));
+        printf("[Backend %d] removing client %d %s\n", backend->port, fd, inet_ntoa((*p)->ipaddr));
         free(*p);
         *p = t;
     } else {
