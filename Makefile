@@ -1,34 +1,47 @@
-FLAGS = -Wall -Werror -g
+CC = gcc
+CFLAGS = -Wall -Werror -g
+DEPFLAGS = -MMD -MP
 
-all : src/client/simple_client.out src/backend/server.out src/backend_registry.out src/main.out
+PROXY_OBJS = src/main.o \
+             src/proxy_connection.o \
+             src/backend_registry.o \
+             src/load_balancer.o \
+             src/socket.o \
+             src/http_parser.o \
+             src/http.o
 
-src/main.out : src/main.o src/backend_registry.o src/load_balancer.o src/socket.o src/http_parser.o
-	gcc ${FLAGS} -o $@ $^
+CLIENT_OBJS = src/client/simple_client.o \
+              src/socket.o \
+              src/http_parser.o
 
+BACKEND_OBJS = src/backend/server.o \
+               src/socket.o \
+               src/http_parser.o
 
-src/client/simple_client.out : src/client/simple_client.o src/socket.o src/http_parser.o
-	gcc ${FLAGS} -o $@ $^
+OBJS = $(sort $(PROXY_OBJS) $(CLIENT_OBJS) $(BACKEND_OBJS))
+DEPS = $(OBJS:.o=.d)
 
-src/backend/server.out : src/backend/server.o src/socket.o src/http_parser.o
-	gcc ${FLAGS} -o $@ $^
+.PHONY: all clean
 
-src/backend_registry.out : src/backend_registry.o src/http_parser.o
+all: src/client/simple_client.out \
+     src/backend/server.out \
+     src/main.out
 
-src/main.o : src/main.c src/backend_registry.h src/http.h
-	gcc ${FLAGS} -c $< -o $@
+src/main.out: $(PROXY_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
 
-src/backend_registry.o : src/backend_registry.c src/backend_registry.h src/http.h
-	gcc ${FLAGS} -c $< -o $@
+src/client/simple_client.out: $(CLIENT_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
 
-src/client/simple_client.o : src/client/simple_client.c src/socket.h src/http.h
-	gcc ${FLAGS} -c $< -o $@
+src/backend/server.out: $(BACKEND_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
 
-src/backend/server.o : src/backend/server.c src/socket.h src/http.h src/backend/server.h
-	gcc ${FLAGS} -c $< -o $@
+%.o: %.c
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-%.o : %.c
-	gcc ${FLAGS} -c $< -o $@
+-include $(DEPS)
 
-.PHONY: clean all
 clean:
-	rm -f src/client/*.out src/backend/*.out src/*.out src/*.o src/client/*.o src/backend/*.o
+	rm -f src/*.out src/*.o src/*.d
+	rm -f src/client/*.out src/client/*.o src/client/*.d
+	rm -f src/backend/*.out src/backend/*.o src/backend/*.d

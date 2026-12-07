@@ -2,9 +2,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <arpa/inet.h>     /* inet_ntoa */
-#include <netdb.h>         /* gethostname */
+#include <arpa/inet.h> /* inet_ntoa */
+#include <netdb.h>     /* gethostname */
 #include <sys/socket.h>
+#include <fcntl.h>
 
 #include "socket.h"
 
@@ -37,7 +38,7 @@ struct sockaddr_in *init_server_addr(int port) {
 int set_up_server_socket(struct sockaddr_in *self, int num_queue) {
     if (self == NULL || num_queue < 0) {
         return -1;
-    } 
+    }
     int soc = socket(AF_INET, SOCK_STREAM, 0);
     if (soc < 0) {
         perror("socket");
@@ -47,8 +48,7 @@ int set_up_server_socket(struct sockaddr_in *self, int num_queue) {
     // Make sure we can reuse the port immediately after the
     // server terminates. Avoids the "address in use" error
     int on = 1;
-    int status = setsockopt(soc, SOL_SOCKET, SO_REUSEADDR,
-                            (const char *) &on, sizeof(on));
+    int status = setsockopt(soc, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof(on));
     if (status < 0) {
         perror("setsockopt");
         close(soc);
@@ -88,16 +88,14 @@ int accept_connection(int listenfd) {
         perror("accept");
         return -1;
     } else {
-        fprintf(stderr,
-            "New connection accepted\n");
-            /*"New connection accepted from %s:%d\n",
-            inet_ntoa(peer.sin_addr),
-            ntohs(peer.sin_port));
-            */
+        fprintf(stderr, "New connection accepted\n");
+        /*"New connection accepted from %s:%d\n",
+        inet_ntoa(peer.sin_addr),
+        ntohs(peer.sin_port));
+        */
         return client_socket;
     }
 }
-
 
 /******************************************************************************
  * Client-specific functions
@@ -132,7 +130,7 @@ int connect_to_server(int port, const char *hostname) {
         return -1;
     }
 
-    addr.sin_addr = *((struct in_addr *) hp->h_addr);
+    addr.sin_addr = *((struct in_addr *)hp->h_addr);
 
     // Request connection to server.
     if (connect(soc, (struct sockaddr *)&addr, sizeof(addr)) == -1) {
@@ -144,3 +142,12 @@ int connect_to_server(int port, const char *hostname) {
     return soc;
 }
 
+int set_nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+
+    if (flags < 0) {
+        return -1;
+    }
+
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
