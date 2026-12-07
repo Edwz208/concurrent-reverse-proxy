@@ -12,8 +12,9 @@
 #include "socket.h"
 #include "http.h"
 #include "load_balancer.h"
+#include "constants.h"
+#include "health_check.h"
 
-#define BUFFER_SIZE 8192
 #define REQUEST_TIMEOUT 10
 #define MAX_CLIENTS 128
 
@@ -32,11 +33,11 @@ typedef struct {
     int backendfd;
     Backend *backend;
 
-    char request[BUFFER_SIZE];
+    char request[REQ_BUF_SIZE];
     int request_len;
     int request_sent;
 
-    char response[BUFFER_SIZE];
+    char response[RESP_BUF_SIZE];
     int response_len;
     int response_sent;
 
@@ -130,13 +131,14 @@ static void error_response(int fd, int code, const char *reason) {
     }
 
     client->status_code = code;
-
+    char request_id[sizeof(client->request_id)];
+    snprintf(request_id, sizeof(request_id), "%s", client->request_id);
     client->response_len = snprintf(client->response, sizeof(client->response),
                                     "HTTP/1.1 %d %s\r\n"
                                     "X-Request-ID: %s\r\n"
                                     "Content-Length: 0\r\n"
                                     "Connection: close\r\n\r\n",
-                                    code, reason, client->request_id);
+                                    code, reason, request_id);
 
     client->response_sent = 0;
     client->state = SENDING_RESPONSE;
@@ -190,6 +192,7 @@ static void start_backend(int fd, Backend *backend) {
 
     if (result < 0 && errno != EINPROGRESS) {
         close(soc);
+        record_backend_failure(backend);
         error_response(fd, 503, "Service Unavailable");
         return;
     }
@@ -219,7 +222,7 @@ static void start_backend(int fd, Backend *backend) {
 static void read_request(int fd, Backend *head) {
     Client *client = &clients[fd];
 
-    int room = BUFFER_SIZE - client->request_len - 1;
+    int room = REQ_BUF_SIZE - client->request_len - 1;
 
     if (room <= 0) {
         error_response(fd, 413, "Content Too Large");
@@ -231,7 +234,6 @@ static void read_request(int fd, Backend *head) {
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             return;
-
         close_client(fd);
         return;
     }
@@ -276,7 +278,7 @@ static void read_request(int fd, Backend *head) {
         }
     }
 
-    if (body_len > BUFFER_SIZE - header_end - 1) {
+    if (body_len > REQ_BUF_SIZE - header_end - 1) {
         error_response(fd, 413, "Content Too Large");
         return;
     }
@@ -293,7 +295,7 @@ static void read_request(int fd, Backend *head) {
 
     snprintf(client->route, sizeof(client->route), "%s", request.route);
 
-    if (http_set_request_id(client->request, &client->request_len, BUFFER_SIZE, header_end,
+    if (http_set_request_id(client->request, &client->request_len, REQ_BUF_SIZE, header_end,
                             client->request_id) < 0) {
         error_response(fd, 400, "Bad Request");
         return;
@@ -324,6 +326,7 @@ static void finish_connect(int fd) {
     socklen_t len = sizeof(error);
 
     if (getsockopt(client->backendfd, SOL_SOCKET, SO_ERROR, &error, &len) < 0 || error != 0) {
+        record_backend_failure(client->backend);
         error_response(fd, 503, "Service Unavailable");
         return;
     }
@@ -347,17 +350,17 @@ static void send_request(int fd) {
     if (n < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             return;
-
+        record_backend_failure(client->backend);
         error_response(fd, 502, "Bad Gateway");
         return;
     }
 
     if (n == 0) {
         fprintf(stderr, "Backend write returned zero\n");
+        record_backend_failure(client->backend);
         error_response(fd, 502, "Bad Gateway");
         return;
     }
-
     client->request_sent += n;
 
     if (client->request_sent == client->request_len)
@@ -378,7 +381,7 @@ static void read_response(int fd) {
         client->response_len = 0;
     }
 
-    int room = BUFFER_SIZE - client->response_len - 1;
+    int room = RESP_BUF_SIZE - client->response_len - 1;
 
     if (room <= 0) {
         error_response(fd, 502, "Bad Gateway");
@@ -391,7 +394,7 @@ static void read_response(int fd) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
             return;
         }
-
+        record_backend_failure(client->backend);
         perror("Backend read failed");
         error_response(fd, 502, "Bad Gateway");
         return;
@@ -399,6 +402,7 @@ static void read_response(int fd) {
 
     if (n == 0) {
         if (!client->response_started) {
+            record_backend_failure(client->backend);
             error_response(fd, 502, "Bad Gateway");
         } else {
             close_client(fd);
@@ -419,11 +423,17 @@ static void read_response(int fd) {
 
         if (sscanf(client->response, "HTTP/%*s %d", &client->status_code) != 1 ||
             client->status_code < 100 || client->status_code > 599) {
+            record_backend_failure(client->backend);
             error_response(fd, 502, "Bad Gateway");
             return;
         }
+        if (client->status_code >= 500) {
+            record_backend_failure(client->backend);
+        } else {
+            record_backend_success(client->backend);
+        }
 
-        if (http_replace_request_id(client->response, &client->response_len, BUFFER_SIZE,
+        if (http_replace_request_id(client->response, &client->response_len, RESP_BUF_SIZE,
                                     header_end, client->request_id) < 0) {
             error_response(fd, 502, "Bad Gateway");
             return;
@@ -548,13 +558,16 @@ void proxy_process_connections(fd_set *read_fds, fd_set *write_fds, Backend *hea
             continue;
 
         if (time(NULL) >= client->deadline) {
-            if (client->state == SENDING_RESPONSE)
+            if (client->state == SENDING_RESPONSE) {
                 close_client(fd);
-            else if (client->state == READING_REQUEST)
+            }
+            else if (client->state == READING_REQUEST) {
                 error_response(fd, 408, "Request Timeout");
-            else
+            }
+            else {
+                record_backend_failure(client->backend);
                 error_response(fd, 504, "Gateway Timeout");
-
+            }
             continue;
         }
 

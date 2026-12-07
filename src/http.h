@@ -20,6 +20,7 @@ typedef struct {
     char route[HTTP_ROUTE_SIZE];
     char version[HTTP_VERSION_SIZE];
     char host[HTTP_HOST_SIZE];
+    
 } HttpRequest;
 
 typedef struct {

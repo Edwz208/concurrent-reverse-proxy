@@ -3,3 +3,4 @@
 *.out
 # Generated dependency files
 *.d
+.clang-format

@@ -6,34 +6,47 @@ PROXY_OBJS = src/main.o \
              src/proxy_connection.o \
              src/backend_registry.o \
              src/load_balancer.o \
+             src/health_check.o \
+             src/validation_helpers.o \
              src/socket.o \
-             src/http_parser.o \
+             src/http.o \
              src/http.o
 
 CLIENT_OBJS = src/client/simple_client.o \
               src/socket.o \
-              src/http_parser.o
+              src/http.o
+
+CONCURRENT_CLIENT_OBJS = src/client/concurrent_client.o \
+                         src/socket.o
 
 BACKEND_OBJS = src/backend/server.o \
+               src/backend_registry.o \
+               src/validation_helpers.o \
                src/socket.o \
-               src/http_parser.o
+               src/http.o
 
-OBJS = $(sort $(PROXY_OBJS) $(CLIENT_OBJS) $(BACKEND_OBJS))
+TARGETS = src/main.out \
+          src/backend/server.out \
+          src/client/simple_client.out \
+          src/client/concurrent_client.out
+
+OBJS = $(sort $(PROXY_OBJS) $(CLIENT_OBJS) $(CONCURRENT_CLIENT_OBJS) $(BACKEND_OBJS))
 DEPS = $(OBJS:.o=.d)
 
 .PHONY: all clean
 
-all: src/client/simple_client.out \
-     src/backend/server.out \
-     src/main.out
+all: $(TARGETS)
 
 src/main.out: $(PROXY_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
+
+src/backend/server.out: $(BACKEND_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
 
 src/client/simple_client.out: $(CLIENT_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
 
-src/backend/server.out: $(BACKEND_OBJS)
+src/client/concurrent_client.out: $(CONCURRENT_CLIENT_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
 
 %.o: %.c
@@ -42,6 +55,4 @@ src/backend/server.out: $(BACKEND_OBJS)
 -include $(DEPS)
 
 clean:
-	rm -f src/*.out src/*.o src/*.d
-	rm -f src/client/*.out src/client/*.o src/client/*.d
-	rm -f src/backend/*.out src/backend/*.o src/backend/*.d
+	rm -f $(TARGETS) $(OBJS) $(DEPS)

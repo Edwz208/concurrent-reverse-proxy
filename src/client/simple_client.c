@@ -5,13 +5,12 @@
 #include <unistd.h>
 #include <netdb.h>
 #include <arpa/inet.h>
-#include <stdbool.h>
 
 #include "../socket.h"
 #include "../http.h"
+#include "../constants.h"
 
 #define ROUTE "/"
-#define MAX_BUFFER_SIZE 4096
 
 int main(int argc, char **argv) {
     if (argc != 3) {
@@ -43,7 +42,7 @@ int main(int argc, char **argv) {
         exit(1);
     }   
 
-    char request[512];
+    char request[REQ_BUF_SIZE];
     snprintf(request, sizeof(request),
              "GET %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
@@ -58,8 +57,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    // Assumes that there won't be MAX_BUFFER_SIZE bytes before network newline
-    char buffer[MAX_BUFFER_SIZE] = {'\0'};
+    // Assumes that there won't be RESP_BUF_SIZE bytes before network newline
+    char buffer[RESP_BUF_SIZE] = {'\0'};
     ssize_t bytes_received;
     int inbuf = 0;
     int room = sizeof(buffer) - 1;
@@ -92,7 +91,7 @@ int main(int argc, char **argv) {
             inbuf = 0;
         }
         after = buffer + inbuf;
-	    room = MAX_BUFFER_SIZE - inbuf - 1;
+	    room = RESP_BUF_SIZE - inbuf - 1;
     }
 
     if (bytes_received == -1) {

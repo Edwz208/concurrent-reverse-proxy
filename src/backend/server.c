@@ -9,47 +9,31 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <time.h>
+#include <sys/wait.h>
+#include <signal.h>
 
 #include "../socket.h"
 #include "../http.h"
 #include "server.h"
+#include "../backend_registry.h"
 
-enum BackendStatus status;
-static int server_port = PORT;
-
-static int strtohealth(const char *status);
 static struct client *add_client(struct client *top, int fd, struct in_addr addr);
 static struct client *remove_client(struct client *top, int fd);
 static int handle_client(struct client *p);
-static int bind_and_listen(void);
+static int bind_and_listen(int port);
 static char *determine_server_response(struct client *p);
 
+static Backend *backend;
+
 int main(int argc, char *argv[]) {
-    if (argc != 2 && argc != 3) {
-        fprintf(stderr, "Usage: %s <status> [port]\n", argv[0]);
+    if (argc != 2) {
+        fprintf(stderr, "Usage: %s <filename>\n", argv[0]);
         exit(1);
     }
-
-    if (argc == 3) {
-        char *endptr;
-        errno = 0;
-
-        long port = strtol(argv[2], &endptr, 10);
-
-        if (errno == ERANGE || endptr == argv[2] || *endptr != '\0' || port < 1 || port > 65535) {
-            fprintf(stderr, "Invalid port\n");
-            exit(1);
-        }
-
-        server_port = (int)port;
-    }
-
-    if (strtohealth(argv[1]) < 0) {
-        fprintf(stderr, "Status must be one of the "
-                        "following:\nHEALTHY\nSLOW\nUNHEALTHY\nAPPLICATION_FAILURE\n");
+    Backend *top = add_backends_from_config(argv[1]);
+    if (top == NULL) {
         exit(1);
     }
-
     int clientfd, maxfd, nready;
     struct client *p;
     struct client *head = NULL;
@@ -59,13 +43,37 @@ int main(int argc, char *argv[]) {
     fd_set allset;
     fd_set rset;
 
-    int i;
+    backend = top;
+    int i = 0;
+    while (backend != NULL) {
+        pid_t pid = fork();
+        if (pid == -1) {
+            perror("fork failed");
+            exit(1);
+        }
+        else if (pid == 0) {
+            break;
+        }
+        else {
+            printf("PID %d Backend %d: %s:%d, %s\n", 
+                pid, i, backend->host, backend->port, healthtostr(backend->status));
+            backend = backend->next;
+            i += 1;
+        }
+    }
+    if (backend == NULL) {
+        signal(SIGINT, SIG_IGN);
+        while (wait(NULL) > 0) {
+            ; // wait for all children to exit
+        }
+        free_backends(top);
+        exit(0);
+    }
 
-    int listenfd = bind_and_listen(); // sets up a listening socket
+    int listenfd = bind_and_listen(backend->port); // sets up a listening socket
     if (listenfd < 0) {
         exit(1);
     }
-
     /*
      * Initialize allset and add listenfd to the
      * set of file descriptors passed into select
@@ -82,7 +90,6 @@ int main(int argc, char *argv[]) {
     FD_ZERO(&allset);
     FD_SET(listenfd, &allset);
     maxfd = listenfd; // listenfd is the largest fd open at this point
-
     while (1) {
         rset = allset; // Reset rset to allset before each call to select
 
@@ -93,7 +100,7 @@ int main(int argc, char *argv[]) {
 
         time_t now = time(NULL);
         for (p = head; p != NULL; p = p->next) {
-            if (status == SLOW && p->state == READING_BODY && p->time_of_response > 0) {
+            if (backend->status == SLOW && p->state == READING_BODY && p->time_of_response > 0) {
                 time_t rem = p->time_of_response - now;
                 if (rem <= 0) {
                     tv.tv_sec = 0;
@@ -104,10 +111,10 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
-
+        long timeout_sec = tv.tv_sec;
         nready = select(maxfd + 1, &rset, NULL, NULL, &tv);
         if (nready == 0) {
-            printf("No response from clients in %ld seconds\n", (long)tv.tv_sec);
+            printf("No response from clients in %ld seconds\n", timeout_sec);
         }
 
         if (nready == -1) {
@@ -148,7 +155,7 @@ int main(int argc, char *argv[]) {
         }
 
         // Check the client file descriptors to see if they are ready for reading
-        for (i = 0; i <= maxfd; i++) {
+        for(int i = 0; i <= maxfd; i++) {
             if (FD_ISSET(i, &rset)) {
                 for (p = head; p != NULL; p = p->next) {
                     if (p->fd == i) {
@@ -179,7 +186,7 @@ int main(int argc, char *argv[]) {
         p = head;
         while (p != NULL) {
             struct client *p_next = p->next;
-            if (status == SLOW && p->state == READING_BODY && time(NULL) > p->time_of_response) {
+            if (backend->status == SLOW && p->state == READING_BODY && time(NULL) >= p->time_of_response) {
                 char *response = determine_server_response(p);
                 if (response != NULL) {
                     if (send(p->fd, response, strlen(response), 0) == -1) {
@@ -205,7 +212,7 @@ int main(int argc, char *argv[]) {
 
 // Need to deal with closing connections vs persisting
 int handle_client(struct client *p) {
-    int bytes_read = read(p->fd, &p->buf[p->buf_len], CLIENT_BUF - p->buf_len - 1);
+    int bytes_read = read(p->fd, &p->buf[p->buf_len], REQ_BUF_SIZE - p->buf_len - 1);
 
     if (bytes_read > 0) {
         p->buf_len += bytes_read;
@@ -259,9 +266,9 @@ int handle_client(struct client *p) {
     }
 }
 
-static int bind_and_listen(void) {
-    // Initialize a struct containing the address of this server, binding server to all ip addresses
-    // associated with this computer on the port defined.
+static int bind_and_listen(int server_port) {
+    // Initialize a struct containing the address of this server, binding server to all ip addresses associated 
+    // with this computer on the port defined.
     struct sockaddr_in *self = init_server_addr(server_port);
     if (self == NULL) {
         return -1;
@@ -285,7 +292,7 @@ static struct client *add_client(struct client *top, int fd, struct in_addr addr
 
     printf("Adding client %s\n", inet_ntoa(addr));
     p->time_of_response = 0;
-    if (status == SLOW) {
+    if (backend->status == SLOW) {
         p->time_of_response = time(NULL) + 5;
     }
     p->state = READING_HEADERS;
@@ -327,58 +334,33 @@ static char *determine_server_response(struct client *p) {
     char *after;
     if ((after = strstr(p->request.route, "/admin?status=")) != NULL) {
         after += strlen("/admin?status=");
-        if (strtohealth(after) < 0) {
-            return "HTTP/1.1 422 UNPROCESSABLE CONTENT\r\nContent-Length: 25\r\nConnection: "
-                   "close\r\n\r\n{status: invalid update}\n";
+        if (strtohealth(after, &(backend->status)) < 0) {
+            return "HTTP/1.1 422 UNPROCESSABLE CONTENT\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{status: invalid update}\n";
         }
         return "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{status: "
                "updated}\n";
     }
     if (strcmp(p->request.route, "/health") == 0) {
-        if (status == UNHEALTHY) {
-            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\nConnection: "
-                   "close\r\n\r\nService Unavailable\n";
+        if (backend->status == UNHEALTHY) {
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 20\r\nConnection: close\r\n\r\nService Unavailable\n";
         }
-        return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
+        return "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{status: ok}\n";
     }
 
-    switch (status) {
-    // Add null terminator's to avoid issue with printf buffered output
-    case HEALTHY:
-        return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
-    case SLOW:
-        if (time(NULL) > p->time_of_response) {
-            return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: "
-                   "close\r\n\r\n<html></html>\n";
-        }
-        return NULL;
-    case UNHEALTHY:
-        return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: "
-               "close\r\n\r\n<html>Server Error</html>\n";
-    case APPLICATION_FAILURE:
-        return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 33\r\nConnection: "
-               "close\r\n\r\n<html>Service Unavailable</html>\n";
-    default:
-        return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: "
-               "close\r\n\r\n<html>Server Error</html>\n";
+    switch (backend->status) {
+        // Add null terminator's to avoid issue with printf buffered output
+        case HEALTHY:
+            return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
+        case SLOW:
+            if (time(NULL) >= p->time_of_response) {
+                return "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n<html></html>\n";
+            }
+            return NULL;
+        case UNHEALTHY:
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
+        case APPLICATION_FAILURE:
+            return "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 33\r\nConnection: close\r\n\r\n<html>Service Unavailable</html>\n";
+        default:
+            return "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 26\r\nConnection: close\r\n\r\n<html>Server Error</html>\n";
     }
-}
-
-static int strtohealth(const char *input_status) {
-    if (strcmp(input_status, "HEALTHY") == 0) {
-        status = HEALTHY;
-    } else if (strcmp(input_status, "SLOW") == 0) {
-        status = SLOW;
-    }
-
-    else if (strcmp(input_status, "UNHEALTHY") == 0) {
-        status = UNHEALTHY;
-    }
-
-    else if (strcmp(input_status, "APPLICATION_FAILURE") == 0) {
-        status = APPLICATION_FAILURE;
-    } else {
-        return -1;
-    }
-    return 0;
 }

@@ -6,6 +6,7 @@
 #include <netdb.h>     /* gethostname */
 #include <sys/socket.h>
 #include <fcntl.h>
+#include <errno.h>
 
 #include "socket.h"
 
@@ -150,4 +151,34 @@ int set_nonblocking(int fd) {
     }
 
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+int connect_nonblocking(int port, const char *hostname, int *connected) {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        return -1;
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, hostname, &addr.sin_addr) != 1) {
+        close(fd);
+        return -1;
+    }
+
+    int res = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (res == 0) {
+        *connected = 1;       // Connected right away
+        return fd;
+    }
+    if (errno == EINPROGRESS) {
+        *connected = 0;       // Handshake in flight
+        return fd;
+    }
+
+    // Another error
+    close(fd);
+    return -1;
 }

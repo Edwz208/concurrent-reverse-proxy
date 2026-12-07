@@ -52,6 +52,7 @@ int accept_connection(int listenfd);
  * @return The connected socket descriptor soc or -1 on error.
  */
 int connect_to_server(int port, const char *hostname);
+
 /**
  * @brief Configures a socket to operate in non-blocking mode.
  *
@@ -63,4 +64,21 @@ int connect_to_server(int port, const char *hostname);
  * @return 0 on success, or -1 if an error occurs.
  */
 int set_nonblocking(int fd);
+
+/**
+ * @brief Makes a socket connection without blocking other code.
+ * 
+ * @param port The port for the server to connect to.
+ * @param hostname The hostname of the server to connect to.
+ * @param connected The value to modify in-place, 1 if connected successfully or 0 if still connecting.
+ * 
+ * @note Preconditions:
+ * - The hostname resolves to an IPv4 address.
+ * - 0 < port <= 65535.
+ * 
+ * @return The fd for the socket connection, or -1 if an error occured. Requires checking the socket i.e. with getsockopt() if it was still connecting
+ * after returning. The fd will wake up a select() loop under write_fds when it becomes ready.
+ */
+int connect_nonblocking(int port, const char *hostname, int *connected);
+
 #endif

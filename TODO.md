@@ -17,17 +17,17 @@
    - Excess connections are closed immediately.
    - Dedicated capacity testing is pending.
 
-5. [ ] Propagate incoming `X-Request-ID` headers or generate a new one if missing, forward it through requests/responses, and log events and errors with `X-Request-ID` to `stdout`.
+5. [X] Propagate incoming `X-Request-ID` headers or generate a new one if missing, forward it through requests/responses, and log events and errors with `X-Request-ID` to `stdout`.
    - [x] Preserve incoming request IDs.
    - [x] Generate request IDs when missing.
    - [x] Forward request IDs through requests and responses.
    - [x] Include request IDs in proxy-generated error responses.
    - [x] Implement request completion logging.
-   - [ ] Ensure all future health-check, retry, and error events are logged consistently.
+   - [X] Ensure all future health-check, retry, and error events are logged consistently.
 
-6. [ ] Implement active health checks in `src/health_check.c` (probe `/health`; mark `UNHEALTHY` after `N` consecutive failures until `M` consecutive successes).
+6. [X] Implement active health checks in `src/health_check.c` (probe `/health`; mark `UNHEALTHY` after `N` consecutive failures until `M` consecutive successes).
 
-7. [ ] Implement passive health checks and circuit breaker state transitions (`CLOSED` -> `OPEN` after failure threshold on per-request timeouts, connection errors, or `5xx`; cooldown -> `HALF-OPEN` allowing up to `X` real non-health test requests -> `CLOSED` if all succeed or back to `OPEN` on failure).
+7. [X] Implement passive health checks and circuit breaker state transitions (`CLOSED` -> `OPEN` after failure threshold on per-request timeouts, connection errors, or `5xx`; cooldown -> `HALF-OPEN` allowing up to `X` real non-health test requests -> `CLOSED` if all succeed or back to `OPEN` on failure).
 
 8. [ ] Enforce routing rules so normal requests are not sent to `UNHEALTHY` or `OPEN` backends, and up to `X` test requests are allowed when `HALF-OPEN`.
    - [x] Exclude unhealthy, draining, open, and full backends.
@@ -44,11 +44,10 @@
 
 11. [ ] Implement graceful draining / in-flight handling when a backend becomes `UNHEALTHY` or `OPEN`: stop new requests to that backend; if client response headers are not yet sent and the overall timer has not expired, fail over to another backend; if headers were already sent, flush remaining buffered bytes, close sockets (immediately on disconnect/reset, or after timeout on stall), and log the failure.
 
-13. [ ] Create a launcher program/script to start the backend servers defined in `config/backends.conf` with their status modes (`HEALTHY`, `SLOW`, `UNHEALTHY`, `APPLICATION_FAILURE`) which should be read from the config file.
+13. [X] Create a launcher program/script to start the backend servers defined in `config/backends.conf` with their status modes (`HEALTHY`, `SLOW`, `UNHEALTHY`, `APPLICATION_FAILURE`) which should be read from the config file.
 
 14. [ ] Implement `src/client/concurrent_client.c` to open `> 3` overlapping concurrent client connections and demonstrate non-blocking behavior.
-    - [x] Perform preliminary concurrent curl testing.
-    - [ ] Implement the dedicated concurrent client program.
+    - [X] Implement the dedicated concurrent client program.
     - [ ] Test overlapping requests against slow backends.
 
 ## Changelog
