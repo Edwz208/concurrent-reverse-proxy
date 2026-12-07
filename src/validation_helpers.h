@@ -1,6 +1,8 @@
 #ifndef VALIDATION_HELPERS_H
 #define VALIDATION_HELPERS_H
 
+#include <stdbool.h>
+
 /**
  * @brief Ensures string is an integer within min and max.
  * 

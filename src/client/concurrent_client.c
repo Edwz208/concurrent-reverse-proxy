@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <stdbool.h>
 
 #include "../socket.h"
 #include "../http.h"

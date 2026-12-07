@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <stdbool.h>
 
 #include "backend_registry.h"
 #include "socket.h"

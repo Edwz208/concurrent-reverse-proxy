@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include <string.h>
+#include <stdbool.h>
+
 #include "load_balancer.h"
 #include "health_check.h"
 
