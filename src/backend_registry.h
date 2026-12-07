@@ -2,6 +2,7 @@
 #define BACKEND_REG_H
 
 #include <time.h>
+#include <stdbool.h>
 
 #include "../src/http.h"
 
