@@ -29,9 +29,9 @@
 
 7. [X] Implement passive health checks and circuit breaker state transitions (`CLOSED` -> `OPEN` after failure threshold on per-request timeouts, connection errors, or `5xx`; cooldown -> `HALF-OPEN` allowing up to `X` real non-health test requests -> `CLOSED` if all succeed or back to `OPEN` on failure).
 
-8. [ ] Enforce routing rules so normal requests are not sent to `UNHEALTHY` or `OPEN` backends, and up to `X` test requests are allowed when `HALF-OPEN`.
+8. [x] Enforce routing rules so normal requests are not sent to `UNHEALTHY` or `OPEN` backends, and up to `X` test requests are allowed when `HALF-OPEN`.
    - [x] Exclude unhealthy, draining, open, and full backends.
-   - [ ] Implement half-open test requests.
+   - [x] Implement half-open test requests.
 
 9. [ ] Implement per-request (single attempt) timeouts and overall request timeouts (including retries and backoff) without blocking the `select()` loop.
    - [x] Implement non-blocking deadline checks.
@@ -52,7 +52,7 @@
 
 ## Changelog
 
-### December 6, 2026 - Concurrent Reverse Proxy
+### December 6, 2026 - Concurrent Reverse Proxy (Zach)
 
 #### Implementation
 
@@ -101,7 +101,7 @@ Before refactoring:
 - Verified 503 responses when all backend processes were stopped.
 - Observed round-robin backend selection and request completion logs.
 
-### December 6, 2026 - Refactoring and Build Improvements
+### December 6, 2026 - Refactoring and Build Improvements (Zach)
 
 #### Code Organization
 
@@ -136,3 +136,14 @@ Before refactoring:
 
 Dedicated slow-backend, backend timeout, and connection-capacity
 testing remain pending.
+
+### December 6, 2026 - Backend Launcher, Concurrent Client, Active/Passive Health Checks, & Circuit Breaker (Edwin)
+
+#### Implementation
+- Updated `src/backend/server.c` to use fork() to create a process for each backend in `config/backends.conf`.
+- Added `src/client/concurrent_client.c` using `select()` to run multiple overlapping concurrent client connections with staggered send delays for demoing non-blocking.
+- Added `connect_nonblocking()` which is used by health checks to actively send requests without blocking.
+Note that this uses getsockopt() and O_NONBLOCK, solution provided by Google Gemini.
+- Implemented active health checks in `src/health_check.c` and `src/health_check.h` to probe `/health` non-blockingly and transition backends between `UNHEALTHY` and `HEALTHY` based on consecutive failure/success thresholds.
+- Implemented passive health checks and circuit breaker state transitions in `src/health_check.c` for modifying circuit state.
+- Added `src/constants.h` for shared proxy and buffer constants.
