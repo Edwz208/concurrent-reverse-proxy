@@ -41,6 +41,9 @@ typedef struct {
     int response_sent;
 
     int response_started;
+    bool has_content_length;
+    long response_body_expected;
+    long response_body_received;
     bool keep_alive;
     bool is_keep_alive_idle;
 

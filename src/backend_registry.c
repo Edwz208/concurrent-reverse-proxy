@@ -85,7 +85,7 @@ void initialize_backend(Backend *instance) {
     instance->draining = false;
     instance->status = HEALTHY;
     instance->circuit = CIRCUIT_CLOSED;
-    instance->circuit_reset_time = time(NULL);
+    instance->circuit_reset_time = 0;
 }
 
 Backend *add_backends_from_config(const char *file_name) {
@@ -125,6 +125,7 @@ Backend *add_backends_from_config(const char *file_name) {
 
         if (sscanf(line, "%63[^=]=%127s", key, value) == 2) {
             // If instance isn't declared at the BOF or after an empty line
+            if (instance == NULL) {
                 instance = malloc(sizeof(Backend));
                 if (instance == NULL) {
                     perror("malloc");
@@ -167,6 +168,7 @@ Backend *add_backends_from_config(const char *file_name) {
                 }
             }
         }
+    }
     // EOF or read error, either way check if current instance is good
     if (instance != NULL) {
         if (instance->host[0] == '\0' || instance->port == -1 || instance->max_connections == -1) {

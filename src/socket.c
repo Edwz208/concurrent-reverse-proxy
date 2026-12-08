@@ -10,6 +10,7 @@
 
 #include "socket.h"
 
+// Builds on top of starter code select-demo provided in class
 struct sockaddr_in *init_server_addr(int port) {
     if (port <= 0 || port > 65535) {
         return NULL;
@@ -144,6 +145,7 @@ int connect_to_server(int port, const char *hostname) {
 }
 
 int set_nonblocking(int fd) {
+    // Use of fcntl to manipulate an existing open socket assisted by ChatGPT.
     int flags = fcntl(fd, F_GETFL, 0);
 
     if (flags < 0) {
@@ -154,6 +156,7 @@ int set_nonblocking(int fd) {
 }
 
 int connect_nonblocking(int port, const char *hostname, int *connected) {
+    // SOCK_NONBLOCK as a solution to create nonblocking sockets found with Gemini.
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if (fd < 0) {
         return -1;

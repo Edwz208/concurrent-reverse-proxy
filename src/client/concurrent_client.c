@@ -138,12 +138,12 @@ int main() {
             if (FD_ISSET(clients[i].fd, &wset) || (time(NULL) >= clients[i].delay_until && clients[i].state == SENDING_REQ)) {
                 curr_client = &clients[i];
                 ssize_t n;
-                if ((n = send(curr_client->fd, curr_client->req_buf + curr_client->req_len_sent, 
-                    curr_client->req_len - curr_client->req_len_sent, 0)) <= 0) {
+                if ((n = write(curr_client->fd, curr_client->req_buf + curr_client->req_len_sent, 
+                    curr_client->req_len - curr_client->req_len_sent)) <= 0) {
                     if (n < 0) {
-                        perror("send");
+                        perror("write");
                     } else {
-                        fprintf(stderr, "Client %d: send returned 0\n", curr_client->id);
+                        fprintf(stderr, "Client %d: write returned 0\n", curr_client->id);
                     }
                     close(curr_client->fd);
                     curr_client->state = DONE;

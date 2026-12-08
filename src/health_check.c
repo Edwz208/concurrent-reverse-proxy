@@ -12,21 +12,25 @@
 #include "health_check.h"
 #include "http.h"
 
-static void finish_probe(HealthProbe *p, bool ok, time_t now);
+static void finish_probe(HealthProbe *p, bool ok, long long now);
 
-static void free_probes(HealthProbe *top) {
+void free_probes(HealthProbe *top) {
     if (top == NULL) {
         return;
     }
     HealthProbe *curr = top->next;
     while (curr != NULL) {
         // Must handle the individual fields of struct before struct iself
-        close(top->fd);
+        if (top->fd >= 0) {
+            close(top->fd);
+        }
         free(top);
         top = curr;
         curr = curr->next;
     }
-    close(top->fd);
+    if (top->fd >= 0) {
+        close(top->fd);
+    }
     free(top);
 }
 
@@ -42,11 +46,12 @@ HealthProbe *create_health_probes(Backend *top) {
         free(top_p);
         return NULL;
     }
+    long long now = now_ms();
     top_p->backend = top;
     top_p->state = PROBE_IDLE;
     top_p->next = NULL;
     top_p->fd = -1;
-    top_p->next_health_check = time(NULL) + ACTIVE_HEALTH_CHECK_INTERVAL;
+    top_p->next_health_check = now + ACTIVE_HEALTH_CHECK_INTERVAL_MS;
     top = top->next;
     while (top != NULL) {
         HealthProbe *p = malloc(sizeof(HealthProbe));
@@ -58,7 +63,7 @@ HealthProbe *create_health_probes(Backend *top) {
         }
         p->backend = top;
         p->state = PROBE_IDLE;
-        p->next_health_check = time(NULL) + ACTIVE_HEALTH_CHECK_INTERVAL;
+        p->next_health_check = now + ACTIVE_HEALTH_CHECK_INTERVAL_MS;
         p->next = top_p;
         p->fd = -1;
         top_p = p;
@@ -68,15 +73,16 @@ HealthProbe *create_health_probes(Backend *top) {
 }
 
 int health_check_add_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fds, int *maxfd) {
+    long long now = now_ms();
 
     for (HealthProbe *p = top; p != NULL; p = p->next) {
         // Time to check again 
-        if (p->state == PROBE_IDLE && p->next_health_check <= time(NULL)) {
+        if (p->state == PROBE_IDLE && p->next_health_check <= now) {
             int fd;
             int connected = 0;
             if ((fd = connect_nonblocking(p->backend->port, p->backend->host, &connected)) == -1) {
-                // It's not done connecting so just wrap it up 
-                finish_probe(p, false, time(NULL));
+                // Failed to connect immediately
+                finish_probe(p, false, now);
                 continue;
             }
             else {
@@ -92,7 +98,7 @@ int health_check_add_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fds, 
                                         p->backend->host, p->backend->port);
                 p->req_len_sent = 0;
                 p->resp_len = 0;
-                p->timeout_deadline = time(NULL) + HEALTH_TIMEOUT;
+                p->timeout_deadline = now + HEALTH_TIMEOUT_MS;
             }
 
         }
@@ -114,13 +120,13 @@ int health_check_add_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fds, 
     return 0;
 }
 
-static void finish_probe(HealthProbe *p, bool ok, time_t now) {
+static void finish_probe(HealthProbe *p, bool ok, long long now) {
     if (p->fd >= 0) {
         close(p->fd);
         p->fd = -1;
     }
     p->state = PROBE_IDLE;
-    p->next_health_check = now + ACTIVE_HEALTH_CHECK_INTERVAL;
+    p->next_health_check = now + ACTIVE_HEALTH_CHECK_INTERVAL_MS;
 
     Backend *b = p->backend;
     if (ok) {
@@ -145,7 +151,7 @@ static void finish_probe(HealthProbe *p, bool ok, time_t now) {
 }
 
 int health_check_handle_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fds) {
-    time_t now = time(NULL);
+    long long now = now_ms();
 
     for (HealthProbe *p = top; p != NULL; p = p->next) {
         if (p->state == PROBE_IDLE || p->fd < 0) {
@@ -219,21 +225,23 @@ int health_check_handle_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fd
     return 0;
 }
 
-time_t health_check_next_timeout(HealthProbe *top) {
+long long health_check_next_timeout_ms(HealthProbe *top) {
     if (top == NULL) {
         return -1;
     }
-    time_t next_timeout = top->next_health_check;
-    while (top != NULL) {
-        if (next_timeout > top->next_health_check) {
-            next_timeout = top->next_health_check;
+    long long now = now_ms();
+    long long earliest = -1;
+    for (HealthProbe *p = top; p != NULL; p = p->next) {
+        long long target = (p->state == PROBE_IDLE) ? p->next_health_check : p->timeout_deadline;
+        long long rem = target - now;
+        if (rem < 0) {
+            rem = 0;
         }
-        if (top->state != PROBE_IDLE && top->timeout_deadline < next_timeout) {
-            next_timeout = top->timeout_deadline;
+        if (earliest == -1 || rem < earliest) {
+            earliest = rem;
         }
-        top = top->next;
     }
-    return next_timeout;
+    return earliest;
 }
 
 void record_backend_success(Backend *b) {
@@ -263,7 +271,7 @@ void record_backend_failure(Backend *b) {
     if (b == NULL) {
         return;
     }
-    time_t now = time(NULL);
+    long long now = now_ms();
 
     if (b->circuit == CIRCUIT_HALF_OPEN) {
         // Any failure in HALF_OPEN immediately re-opens the circuit
@@ -271,7 +279,7 @@ void record_backend_failure(Backend *b) {
         b->draining = true;
         b->half_open_requests = 0;
         b->half_open_successes = 0;
-        b->circuit_reset_time = now + CIRCUIT_RESET_TIME;
+        b->circuit_reset_time = now + CIRCUIT_RESET_TIME_MS;
         printf("Backend %s:%d opened again from HALF_OPEN\n", b->host, b->port);
         return;
     }
@@ -282,15 +290,15 @@ void record_backend_failure(Backend *b) {
             b->circuit = CIRCUIT_OPEN;
             b->draining = true;
             b->passive_failures = 0;
-            b->circuit_reset_time = now + CIRCUIT_RESET_TIME;
-            printf("Backend %s:%d OPENED (cooldown %ds)\n",
-                   b->host, b->port, CIRCUIT_RESET_TIME);
+            b->circuit_reset_time = now + CIRCUIT_RESET_TIME_MS;
+            printf("Backend %s:%d OPENED (cooldown %dms)\n",
+                   b->host, b->port, CIRCUIT_RESET_TIME_MS);
         }
     }
 }
 
 void update_circuits(Backend *top) {
-    time_t now = time(NULL);
+    long long now = now_ms();
     // Search for whether a backend triggered circuit reset
     for (Backend *b = top; b != NULL; b = b->next) {
         if (b->circuit == CIRCUIT_OPEN && now >= b->circuit_reset_time) {
@@ -303,13 +311,17 @@ void update_circuits(Backend *top) {
     }
 }
 
-time_t circuit_next_timeout(Backend *top) {
-    time_t earliest = -1;
+long long circuit_next_timeout_ms(Backend *top) {
+    long long now = now_ms();
+    long long earliest = -1;
     for (Backend *b = top; b != NULL; b = b->next) {
         if (b->circuit == CIRCUIT_OPEN) {
-            // Only attempt to close / half-open a currently opened circuit
-            if (earliest == -1 || b->circuit_reset_time < earliest) {
-                earliest = b->circuit_reset_time;
+            long long rem = b->circuit_reset_time - now;
+            if (rem < 0) {
+                rem = 0;
+            }
+            if (earliest == -1 || rem < earliest) {
+                earliest = rem;
             }
         }
     }

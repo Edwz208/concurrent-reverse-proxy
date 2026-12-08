@@ -48,12 +48,13 @@ int main(int argc, char **argv) {
              "GET %s HTTP/1.1\r\n"
              "Host: %s:%d\r\n"
              "Connection: close\r\n"
+             "Content-Length: 10\r\n"
              "\r\n"
              "BODY TEST\n",
              ROUTE, argv[1], port);
 
-    if (send(soc, request, strlen(request), 0) == -1) {
-        perror("send");
+    if (write(soc, request, strlen(request)) == -1) {
+        perror("write");
         close(soc);
         return 1;
     }

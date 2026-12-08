@@ -19,12 +19,6 @@ static Client clients[FD_SETSIZE];
 static int active_clients = 0;
 static unsigned long long next_request_id = 1;
 
-static long long now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
-}
-
 /**
  * @brief Closes the backend socket and releases its connection slot.
  *
@@ -187,6 +181,9 @@ static void handle_backend_failure(int fd, int fallback_code, const char *fallba
             client->request_sent = 0;
             client->response_len = 0;
             client->response_sent = 0;
+            client->has_content_length = false;
+            client->response_body_expected = 0;
+            client->response_body_received = 0;
             client->state = RETRY_WAIT;
             printf("[Request %s] Scheduling retry %d/%d in %lldms (%d %s)\n",
                    client->request_id, client->retry_count, MAX_RETRIES, backoff,
@@ -458,6 +455,62 @@ static void send_request(int fd) {
 }
 
 /**
+ * @brief Parses Content-Length from HTTP response headers (case-insensitive).
+ *
+ * @param headers Buffer containing the HTTP response headers.
+ * @param header_end Byte offset immediately after "\r\n\r\n".
+ * @param has_cl The value to set to true if Content-Length is present.
+ * @param content_length Output parsed non-negative Content-Length value.
+ *
+ * @return 0 on success (present or absent), -1 if an error occured.
+ */
+static int parse_response_content_length(const char *headers, int header_end,
+                                         bool *has_cl, long *content_length) {
+    *has_cl = false;
+    *content_length = 0;
+
+    const char *line = strstr(headers, "\r\n");
+    if (line == NULL || line >= headers + header_end) {
+        return 0;
+    }
+    line += 2;
+
+    while (line < headers + header_end - 2) {
+        const char *end = strstr(line, "\r\n");
+        if (end == NULL || end > headers + header_end - 2) {
+            break;
+        }
+        if (strncasecmp(line, "Content-Length:", 15) == 0) {
+            const char *val = line + 15;
+            while (val < end && (*val == ' ' || *val == '\t')) {
+                val++;
+            }
+            size_t len = (size_t)(end - val);
+            if (len == 0 || len >= 32) {
+                return -1;
+            }
+            char num_buf[32];
+            memcpy(num_buf, val, len);
+            num_buf[len] = '\0';
+
+            char *endptr = NULL;
+            errno = 0;
+            long parsed = strtol(num_buf, &endptr, 10);
+            if (errno == ERANGE || endptr == num_buf || *endptr != '\0' || parsed < 0) {
+                return -1;
+            }
+
+            *has_cl = true;
+            *content_length = parsed;
+            return 0;
+        }
+        line = end + 2;
+    }
+
+    return 0;
+}
+
+/**
  * @brief Reads backend response data and processes HTTP headers.
  *
  * @param fd The active client socket descriptor.
@@ -472,6 +525,22 @@ static void read_response(int fd) {
     }
 
     int room = RESP_BUF_SIZE - client->response_len - 1;
+
+    if (client->response_started && client->has_content_length) {
+        long remaining = client->response_body_expected - client->response_body_received;
+        if (remaining <= 0) {
+            close_backend(client);
+            if (client->keep_alive) {
+                reset_client_for_next_request(fd);
+            } else {
+                close_client(fd);
+            }
+            return;
+        }
+        if (remaining < room) {
+            room = (int)remaining;
+        }
+    }
 
     if (room <= 0) {
         error_response(fd, 502, "Bad Gateway");
@@ -492,6 +561,9 @@ static void read_response(int fd) {
 
     if (n == 0) {
         if (!client->response_started) {
+            handle_backend_failure(fd, 502, "Bad Gateway");
+        } else if (client->has_content_length &&
+                   client->response_body_received < client->response_body_expected) {
             handle_backend_failure(fd, 502, "Bad Gateway");
         } else if (client->keep_alive) {
             reset_client_for_next_request(fd);
@@ -514,6 +586,12 @@ static void read_response(int fd) {
 
         if (sscanf(client->response, "HTTP/%*s %d", &client->status_code) != 1 ||
             client->status_code < 100 || client->status_code > 599) {
+            handle_backend_failure(fd, 502, "Bad Gateway");
+            return;
+        }
+        if (parse_response_content_length(client->response, header_end,
+                                          &client->has_content_length,
+                                          &client->response_body_expected) < 0) {
             handle_backend_failure(fd, 502, "Bad Gateway");
             return;
         }
@@ -541,6 +619,29 @@ static void read_response(int fd) {
                 error_response(fd, 502, "Bad Gateway");
                 return;
             }
+        }
+
+        if (client->has_content_length) {
+            int final_header_end = find_header_end(client->response, client->response_len);
+            if (final_header_end < 0) {
+                error_response(fd, 502, "Bad Gateway");
+                return;
+            }
+            long body_in_buf = client->response_len - final_header_end;
+            if (body_in_buf > client->response_body_expected) {
+                body_in_buf = client->response_body_expected;
+                client->response_len = final_header_end + (int)body_in_buf;
+                client->response[client->response_len] = '\0';
+            }
+            client->response_body_received = body_in_buf;
+            if (client->response_body_received >= client->response_body_expected) {
+                close_backend(client);
+            }
+        }
+    } else if (client->has_content_length) {
+        client->response_body_received += n;
+        if (client->response_body_received >= client->response_body_expected) {
+            close_backend(client);
         }
     }
 

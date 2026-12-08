@@ -88,7 +88,7 @@ Recomputes `maxfd` and updates `fd_set` for new descriptors and closed descripto
 
 ### Failure Cases Handled
 1. **Unexpected client or backend disconnects**: `read() <= 0` and `write() <= 0` are checked across `proxy_connection.c`, `health_check.c`, `server.c`, and `concurrent_client.c`, with `signal(SIGPIPE, SIG_IGN)` enabled so writing to a closed peer never kills the proxy or backend. Sockets are closed, connection counters are decremented.
-2. **Partial reads and writes**: Every `read()` and `write()`/`send()` tracks byte offsets (`request_sent`, `response_sent`, `req_len_sent`, `resp_len`) across `select()` iterations (and `send_all()` in `server.c`), handling `EAGAIN`/`EWOULDBLOCK`/`EINTR` without blocking or losing data.
+2. **Partial reads and writes**: Every `read()` and `write()` tracks byte offsets (`request_sent`, `response_sent`, `req_len_sent`, `resp_len`) across `select()` iterations (and `write_all()` in `server.c`), handling `EAGAIN`/`EWOULDBLOCK`/`EINTR` without blocking or losing data.
 3. **Connection refused & stalled/slow backends**: Non-blocking `connect()` checks both immediate errors and asynchronous `getsockopt(..., SO_ERROR, ...)` completion. Refused connections and `4s` per-attempt timeouts record passive failures, schedule non-blocking retries/failover, trip circuit breakers, and return `503`/`504` when exhausted.
 4. **Malformed input**: Invalid HTTP request lines, missing `Host`, invalid `Content-Length`, or invalid `X-Request-ID` return `400 Bad Request`; oversized bodies return `413 Content Too Large`; malformed backend responses return `502 Bad Gateway`; invalid `/admin?status=` updates return `422`; malformed `config/backends.conf` entries free allocated memory and exit cleanly.
 

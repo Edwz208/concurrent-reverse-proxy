@@ -16,33 +16,20 @@
 
 static struct timeval compute_select_timeout(Backend *head, HealthProbe *probes) {
     long long min_ms = DEFAULT_SELECT_TIMEOUT_MS;
-    time_t now = time(NULL);
 
     long long proxy_ms = proxy_next_timeout_ms();
     if (proxy_ms >= 0 && proxy_ms < min_ms) {
         min_ms = proxy_ms;
     }
 
-    time_t next_health = health_check_next_timeout(probes);
-    if (next_health >= 0) {
-        long long rem_ms = (long long)(next_health - now) * 1000LL;
-        if (rem_ms < 0) {
-            rem_ms = 0;
-        }
-        if (rem_ms < min_ms) {
-            min_ms = rem_ms;
-        }
+    long long health_ms = health_check_next_timeout_ms(probes);
+    if (health_ms >= 0 && health_ms < min_ms) {
+        min_ms = health_ms;
     }
 
-    time_t next_circuit = circuit_next_timeout(head);
-    if (next_circuit >= 0) {
-        long long rem_ms = (long long)(next_circuit - now) * 1000LL;
-        if (rem_ms < 0) {
-            rem_ms = 0;
-        }
-        if (rem_ms < min_ms) {
-            min_ms = rem_ms;
-        }
+    long long circuit_ms = circuit_next_timeout_ms(head);
+    if (circuit_ms >= 0 && circuit_ms < min_ms) {
+        min_ms = circuit_ms;
     }
 
     struct timeval tv;
@@ -52,7 +39,7 @@ static struct timeval compute_select_timeout(Backend *head, HealthProbe *probes)
 }
 
 int main(void) {
-    signal(SIGPIPE, SIG_IGN);   // Needed as to not crash when a send() sends to closed socket, return -1 instead.
+    signal(SIGPIPE, SIG_IGN);   // Needed as to not crash when a write() writes to closed socket, return -1 instead.
     srand((unsigned int)time(NULL));    // Seeds rand() with timestamp to truely randomize the sequence of jitter delays
 
     Backend *head = add_backends_from_config("config/backends.conf");
@@ -70,6 +57,8 @@ int main(void) {
     struct sockaddr_in *addr = init_server_addr(PROXY_PORT);
 
     if (addr == NULL) {
+        free_probes(probes);
+        free_backends(head);
         return 1;
     }
 
@@ -77,11 +66,15 @@ int main(void) {
     free(addr);
 
     if (listenfd < 0) {
+        free_probes(probes);
+        free_backends(head);
         return 1;
     }
 
     if (listenfd >= FD_SETSIZE || set_nonblocking(listenfd) < 0) {
         close(listenfd);
+        free_probes(probes);
+        free_backends(head);
         return 1;
     }
 
@@ -121,6 +114,8 @@ int main(void) {
 
     proxy_close_all();
     close(listenfd);
+    free_probes(probes);
+    free_backends(head);
 
     return 0;
 }

@@ -42,7 +42,7 @@ typedef struct Backend {
     int consecutive_health_failures;
     int consecutive_health_successes;
 
-    time_t circuit_reset_time; // If circuit is open when to check if can close again
+    long long circuit_reset_time; // Monotonic ms timestamp when OPEN circuit enters HALF_OPEN
 
     struct Backend *next;
 

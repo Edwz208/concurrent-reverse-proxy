@@ -2,8 +2,10 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <time.h>
 
 #include "validation_helpers.h"
+#include "constants.h"
 
 bool validate_num_input(const char *str, int min, int max) {
     if (str == NULL) {
@@ -25,4 +27,12 @@ bool validate_num_input(const char *str, int min, int max) {
         return false;
     }
     return true;
+}
+
+// clock_gettime() usage found and assisted by ChatGPT 
+// Better than time() due to no jumps and milisecond precision, needed for jitter and exponential backoff.
+long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
 }

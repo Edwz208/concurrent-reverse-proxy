@@ -22,7 +22,7 @@ static struct client *remove_client(struct client *top, int fd);
 static int handle_client(struct client *p);
 static int bind_and_listen(int port);
 static char *determine_server_response(struct client *p);
-static int send_all(int fd, const char *buf, size_t len);
+static int write_all(int fd, const char *buf, size_t len);
 
 static Backend *backend;
 
@@ -195,8 +195,8 @@ int main(int argc, char *argv[]) {
             if (backend->status == SLOW && p->state == READING_BODY && time(NULL) >= p->time_of_response) {
                 char *response = determine_server_response(p);
                 if (response != NULL) {
-                    if (send_all(p->fd, response, strlen(response)) == -1) {
-                        perror("send");
+                    if (write_all(p->fd, response, strlen(response)) == -1) {
+                        perror("write");
                     }
                     printf("[Backend %d] Response: \n%s\n", backend->port, response);
                     int tmp_fd = p->fd;
@@ -258,8 +258,8 @@ int handle_client(struct client *p) {
                 return 5;
             }
 
-            if (send_all(p->fd, response, strlen(response)) == -1) {
-                perror("send");
+            if (write_all(p->fd, response, strlen(response)) == -1) {
+                perror("write");
                 return -1;
             }
             printf("[Backend %d] Response: %s", backend->port, response);
@@ -277,10 +277,10 @@ int handle_client(struct client *p) {
     }
 }
 
-static int send_all(int fd, const char *buf, size_t len) {
+static int write_all(int fd, const char *buf, size_t len) {
     size_t total = 0;
     while (total < len) {
-        ssize_t n = send(fd, buf + total, len - total, 0);
+        ssize_t n = write(fd, buf + total, len - total);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;

@@ -7,4 +7,11 @@
 #define REQ_BUF_SIZE 2048
 #define RESP_BUF_SIZE 4096
 
+/**
+ * @brief Returns the current monotonic clock time in milliseconds.
+ *
+ * @return Milliseconds from CLOCK_MONOTONIC.
+ */
+long long now_ms(void);
+
 #endif
