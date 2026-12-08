@@ -20,6 +20,7 @@ static void free_probes(HealthProbe *top) {
     }
     HealthProbe *curr = top->next;
     while (curr != NULL) {
+        // Must handle the individual fields of struct before struct iself
         close(top->fd);
         free(top);
         top = curr;
@@ -29,6 +30,8 @@ static void free_probes(HealthProbe *top) {
     free(top);
 }
 
+/* Every health probe starts in IDLE mode with a next_check_time properly declared
+*/
 HealthProbe *create_health_probes(Backend *top) {
     if (top == NULL) {
         return NULL;
@@ -67,10 +70,12 @@ HealthProbe *create_health_probes(Backend *top) {
 int health_check_add_fds(HealthProbe *top, fd_set *read_fds, fd_set *write_fds, int *maxfd) {
 
     for (HealthProbe *p = top; p != NULL; p = p->next) {
+        // Time to check again 
         if (p->state == PROBE_IDLE && p->next_health_check <= time(NULL)) {
             int fd;
             int connected = 0;
             if ((fd = connect_nonblocking(p->backend->port, p->backend->host, &connected)) == -1) {
+                // It's not done connecting so just wrap it up 
                 finish_probe(p, false, time(NULL));
                 continue;
             }
@@ -251,6 +256,9 @@ void record_backend_success(Backend *b) {
     }
 }
 
+/* Used on failures involving connections, write or reads errors/incomplete messages, invalid backend response, and
+ * backend 5xx responses.
+*/
 void record_backend_failure(Backend *b) {
     if (b == NULL) {
         return;
@@ -283,6 +291,7 @@ void record_backend_failure(Backend *b) {
 
 void update_circuits(Backend *top) {
     time_t now = time(NULL);
+    // Search for whether a backend triggered circuit reset
     for (Backend *b = top; b != NULL; b = b->next) {
         if (b->circuit == CIRCUIT_OPEN && now >= b->circuit_reset_time) {
             b->circuit = CIRCUIT_HALF_OPEN;
@@ -298,6 +307,7 @@ time_t circuit_next_timeout(Backend *top) {
     time_t earliest = -1;
     for (Backend *b = top; b != NULL; b = b->next) {
         if (b->circuit == CIRCUIT_OPEN) {
+            // Only attempt to close / half-open a currently opened circuit
             if (earliest == -1 || b->circuit_reset_time < earliest) {
                 earliest = b->circuit_reset_time;
             }

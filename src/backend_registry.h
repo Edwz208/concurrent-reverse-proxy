@@ -24,6 +24,7 @@ enum BackendStatus {
 typedef struct Backend {
     char host[HTTP_HOST_SIZE];
     int port;
+    
     char routes[MAX_BACKEND_ROUTES][HTTP_ROUTE_SIZE];
     int num_routes;
 

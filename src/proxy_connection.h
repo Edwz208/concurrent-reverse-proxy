@@ -2,10 +2,66 @@
 #define PROXY_CONNECTION_H
 
 #include <sys/select.h>
+#include <stdbool.h>
+
 #include "backend_registry.h"
+#include "constants.h"
+
+#define CLIENT_READ_TIMEOUT_MS 10000
+#define KEEP_ALIVE_IDLE_TIMEOUT_MS 15000
+#define PER_ATTEMPT_TIMEOUT_MS 4000
+#define OVERALL_REQUEST_TIMEOUT_MS 10000
+#define MAX_RETRIES 2
+#define RETRY_BASE_BACKOFF_MS 200
+#define RETRY_JITTER_MS 100
+#define MAX_CLIENTS 128
+
+typedef enum {
+    UNUSED,
+    READING_REQUEST,
+    RETRY_WAIT,
+    CONNECTING_BACKEND,
+    SENDING_REQUEST,
+    READING_RESPONSE,
+    SENDING_RESPONSE
+} ClientState;
+
+typedef struct {
+    ClientState state;
+
+    int backendfd;
+    Backend *backend;
+
+    char request[REQ_BUF_SIZE];
+    int request_len;
+    int request_sent;
+
+    char response[RESP_BUF_SIZE];
+    int response_len;
+    int response_sent;
+
+    int response_started;
+    bool keep_alive;
+    bool is_keep_alive_idle;
+
+    char request_id[HTTP_REQUEST_ID_SIZE];
+    char method[HTTP_METHOD_SIZE];
+    char route[HTTP_ROUTE_SIZE];
+
+    char backend_host[HTTP_HOST_SIZE];
+    int backend_port;
+
+    int status_code;
+    struct timespec start_time;
+
+    long long overall_deadline_ms;
+    long long attempt_deadline_ms;
+    long long retry_at_ms;
+    int retry_count;
+} Client;
 
 /**
- * @brief Adds active connection descriptors to the select sets.
+ * @brief Adds active connection descriptors of clients array to the select sets.
  *
  * @param read_fds The set of descriptors monitored for reading.
  * @param write_fds The set of descriptors monitored for writing.

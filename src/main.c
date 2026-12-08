@@ -12,7 +12,7 @@
 #include "health_check.h"
 
 #define BACKLOG 32
-#define DEFAULT_SELECT_TIMEOUT_MS 5000
+#define DEFAULT_SELECT_TIMEOUT_MS 5000 // Needed in case that nothing ever needs a timeout so as to not infinite loop on a single select()
 
 static struct timeval compute_select_timeout(Backend *head, HealthProbe *probes) {
     long long min_ms = DEFAULT_SELECT_TIMEOUT_MS;
@@ -52,8 +52,8 @@ static struct timeval compute_select_timeout(Backend *head, HealthProbe *probes)
 }
 
 int main(void) {
-    signal(SIGPIPE, SIG_IGN);
-    srand((unsigned int)time(NULL));
+    signal(SIGPIPE, SIG_IGN);   // Needed as to not crash when a send() sends to closed socket, return -1 instead.
+    srand((unsigned int)time(NULL));    // Seeds rand() with timestamp to truely randomize the sequence of jitter delays
 
     Backend *head = add_backends_from_config("config/backends.conf");
 
@@ -63,7 +63,8 @@ int main(void) {
     }
     HealthProbe *probes = create_health_probes(head);
     if (probes == NULL) { 
-        free_backends(head); return 1; 
+        free_backends(head);
+        return 1; 
     }
 
     struct sockaddr_in *addr = init_server_addr(PROXY_PORT);
@@ -102,13 +103,15 @@ int main(void) {
 
         if (ready < 0) {
             if (errno == EINTR) {
+                // Safely ignore system call interuptions
                 continue;
             }
-
+            // Otherwise real error
             perror("select");
             break;
         }
 
+        // New client has been found
         if (FD_ISSET(listenfd, &read_fds)) {
             proxy_accept_client(listenfd);
         }

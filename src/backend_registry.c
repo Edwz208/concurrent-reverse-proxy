@@ -13,31 +13,79 @@
 
 int free_backends(Backend *top);
 
+
+/* Used to add routes from a list in the configuration file to a struct Backend array of routes.
+ * Routes are split using commas, no space in between.
+*/
 static void parse_routes_list(Backend *instance, const char *value) {
     if (instance == NULL || value == NULL) {
         return;
     }
+
     char copy[CONFIG_VALUE_SIZE];
     strncpy(copy, value, sizeof(copy) - 1);
     copy[sizeof(copy) - 1] = '\0';
 
     char *tok = strtok(copy, ",");
     while (tok != NULL && instance->num_routes < MAX_BACKEND_ROUTES) {
-        if (tok[0] != '\0') {
-            strncpy(instance->routes[instance->num_routes], tok, HTTP_ROUTE_SIZE - 1);
-            instance->routes[instance->num_routes][HTTP_ROUTE_SIZE - 1] = '\0';
-            instance->num_routes++;
-        }
-        tok = strtok(NULL, ",");
+        // Add the route into the Backend route array
+        strncpy(instance->routes[instance->num_routes], tok, HTTP_ROUTE_SIZE - 1);
+        instance->routes[instance->num_routes][HTTP_ROUTE_SIZE - 1] = '\0';
+        instance->num_routes++;
+        tok = strtok(NULL, ",");    // NULL is passed because strtok() continues parsing the same string
     }
 }
 
+/* Makes sure that every backend has a route by inserting "/" when there isn't one.
+ */ 
 static void ensure_default_route(Backend *instance) {
     if (instance->num_routes == 0) {
         strncpy(instance->routes[0], "/", HTTP_ROUTE_SIZE - 1);
         instance->routes[0][HTTP_ROUTE_SIZE - 1] = '\0';
         instance->num_routes = 1;
     }
+}
+
+/* Free up the memory dynamically allocated for all the backends and close the fp fd.
+ * Whenver a pointer is NULL assume that it means don't have to deal with its lifespan handling.
+*/
+void lifespan_handler(Backend *top, Backend *b, FILE *fp, const char *entry_key) {
+    if (entry_key != NULL) {
+        fprintf(stderr, "Error: invalid backend %s\n", entry_key);
+    }
+    if (b != NULL) {
+        free(b);
+    }
+    if (top != NULL) {
+        free_backends(top);
+    }
+    if (fp != NULL) {
+        fclose(fp);
+    }
+}
+
+/* Sets the starting values for each of the fields within the struct Backend instance.
+*/
+void initialize_backend(Backend *instance) {
+
+    if (instance == NULL) {
+        return;
+    }
+
+    instance->host[0] = '\0';
+    instance->port = -1;
+    instance->num_routes = 0;
+    instance->max_connections = -1;
+    instance->active_connections = 0;
+    instance->consecutive_health_failures = 0;
+    instance->consecutive_health_successes = 0;
+    instance->passive_failures = 0;
+    instance->half_open_requests = 0;
+    instance->half_open_successes = 0;
+    instance->draining = false;
+    instance->status = HEALTHY;
+    instance->circuit = CIRCUIT_CLOSED;
+    instance->circuit_reset_time = time(NULL);
 }
 
 Backend *add_backends_from_config(const char *file_name) {
@@ -53,15 +101,17 @@ Backend *add_backends_from_config(const char *file_name) {
         return NULL;
     }
 
+    // Read until EOF or read error occurs
     while (fgets(line, sizeof(line), fp) != NULL) {
+
         // Skip empty lines and comments starting with '#'
         if (line[0] == '\n' || line[0] == '#') {
+            // Empty lines could mean BOF or end of a Backend
             if (instance != NULL) {
+                // We don't check status, assume HEALTHY and it can change itself later
+                // We don't check route, assume that every backend can handle the default route "/"
                 if (instance->host[0] == '\0' || instance->port == -1 || instance->max_connections == -1) {
-                    fprintf(stderr, "Error: incomplete backend entry in config\n");
-                    free(instance);
-                    free_backends(top);
-                    fclose(fp);
+                    lifespan_handler(top, instance, fp, "missing required field");
                     return NULL;
                 }
                 ensure_default_route(instance);
@@ -74,35 +124,18 @@ Backend *add_backends_from_config(const char *file_name) {
         }
 
         if (sscanf(line, "%63[^=]=%127s", key, value) == 2) {
-            if (instance == NULL) {
+            // If instance isn't declared at the BOF or after an empty line
                 instance = malloc(sizeof(Backend));
                 if (instance == NULL) {
                     perror("malloc");
-                    free_backends(top);
-                    fclose(fp);
+                    lifespan_handler(top, NULL, fp, NULL);
                     return NULL;
                 } 
-                instance->host[0] = '\0';
-                instance->port = -1;
-                instance->num_routes = 0;
-                instance->max_connections = -1;
-                instance->active_connections = 0;
-                instance->consecutive_health_failures = 0;
-                instance->consecutive_health_successes = 0;
-                instance->passive_failures = 0;
-                instance->half_open_requests = 0;
-                instance->half_open_successes = 0;
-                instance->draining = false;
-                instance->status = HEALTHY;
-                instance->circuit = CIRCUIT_CLOSED;
-                instance->circuit_reset_time = time(NULL);
+                initialize_backend(instance);
             }
             if (strcmp(key, "host") == 0) {
                 if (value[0] == '\0') {
-                    fprintf(stderr, "%s: invalid host\n", key);
-                    free_backends(top);
-                    free(instance);
-                    fclose(fp);
+                    lifespan_handler(top, instance, fp, "host");
                     return NULL;
                 }
                 strncpy(instance->host, value, sizeof(instance->host) - 1);
@@ -113,18 +146,12 @@ Backend *add_backends_from_config(const char *file_name) {
                     instance->port = port;
                 }
                 else {
-                    fprintf(stderr, "%s: invalid input port\n", key);
-                    free(instance);
-                    free_backends(top);
-                    fclose(fp);
+                    lifespan_handler(top, instance, fp, "port");
                     return NULL;
                 }
             } else if (strcmp(key, "status") == 0) {
                 if (strtohealth(value, &(instance->status)) == -1) {
-                    fprintf(stderr, "%s: invalid backend status\n", key);
-                    free(instance);
-                    free_backends(top);
-                    fclose(fp);
+                    lifespan_handler(top, instance, fp, "status");
                     return NULL;
                 }
             } else if (strcmp(key, "routes") == 0) {
@@ -135,21 +162,15 @@ Backend *add_backends_from_config(const char *file_name) {
                     instance->max_connections = max_conn;
                 }
                 else {
-                    fprintf(stderr, "%s: invalid input max_connections\n", key);
-                    free_backends(top);
-                    free(instance);
-                    fclose(fp);
+                    lifespan_handler(top, instance, fp, "max_connections");
                     return NULL;
                 }
             }
         }
-    }
+    // EOF or read error, either way check if current instance is good
     if (instance != NULL) {
         if (instance->host[0] == '\0' || instance->port == -1 || instance->max_connections == -1) {
-            fprintf(stderr, "Error: incomplete backend entry in config\n");
-            free(instance);
-            free_backends(top);
-            fclose(fp);
+            lifespan_handler(top, instance, fp, "missing required field");
             return NULL;
         }
         ensure_default_route(instance);

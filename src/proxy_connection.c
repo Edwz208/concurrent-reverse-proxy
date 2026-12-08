@@ -8,67 +8,12 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/select.h>
-#include <stdbool.h>
 
 #include "proxy_connection.h"
 #include "socket.h"
 #include "http.h"
 #include "load_balancer.h"
-#include "constants.h"
 #include "health_check.h"
-
-#define CLIENT_READ_TIMEOUT_MS 10000
-#define KEEP_ALIVE_IDLE_TIMEOUT_MS 15000
-#define PER_ATTEMPT_TIMEOUT_MS 4000
-#define OVERALL_REQUEST_TIMEOUT_MS 10000
-#define MAX_RETRIES 2
-#define RETRY_BASE_BACKOFF_MS 200
-#define RETRY_JITTER_MS 100
-#define MAX_CLIENTS 128
-
-typedef enum {
-    UNUSED,
-    READING_REQUEST,
-    RETRY_WAIT,
-    CONNECTING_BACKEND,
-    SENDING_REQUEST,
-    READING_RESPONSE,
-    SENDING_RESPONSE
-} ClientState;
-
-typedef struct {
-    ClientState state;
-
-    int backendfd;
-    Backend *backend;
-
-    char request[REQ_BUF_SIZE];
-    int request_len;
-    int request_sent;
-
-    char response[RESP_BUF_SIZE];
-    int response_len;
-    int response_sent;
-
-    int response_started;
-    bool keep_alive;
-    bool is_keep_alive_idle;
-
-    char request_id[HTTP_REQUEST_ID_SIZE];
-    char method[HTTP_METHOD_SIZE];
-    char route[HTTP_ROUTE_SIZE];
-
-    char backend_host[HTTP_HOST_SIZE];
-    int backend_port;
-
-    int status_code;
-    struct timespec start_time;
-
-    long long overall_deadline_ms;
-    long long attempt_deadline_ms;
-    long long retry_at_ms;
-    int retry_count;
-} Client;
 
 static Client clients[FD_SETSIZE];
 static int active_clients = 0;
@@ -110,13 +55,14 @@ static void log_request_completion(const Client *client) {
 
     if (client->backend_host[0] != '\0') {
         printf("[Request %s] method=%s route=%s backend=%s:%d status=%d duration=%.2fms\n",
-               client->request_id, client->method[0] ? client->method : "-",
-               client->route[0] ? client->route : "-", client->backend_host, client->backend_port,
+               client->request_id, client->method,
+               client->route, client->backend_host, client->backend_port,
                client->status_code, duration);
     } else {
+        // Happens when start_backeknd() was never called, such as an unknown route
         printf("[Request %s] method=%s route=%s backend=- status=%d duration=%.2fms\n",
-               client->request_id, client->method[0] ? client->method : "-",
-               client->route[0] ? client->route : "-", client->status_code, duration);
+               client->request_id, client->method,
+               client->route, client->status_code, duration);
     }
 
     fflush(stdout);
@@ -302,52 +248,30 @@ static void start_backend(int fd, Backend *backend) {
 
     client->backend_port = backend->port;
 
-    int soc = socket(AF_INET, SOCK_STREAM, 0);
-
-    if (soc < 0) {
-        error_response(fd, 503, "Service Unavailable");
-        return;
-    }
-
-    if (soc >= FD_SETSIZE || set_nonblocking(soc) < 0) {
-        close(soc);
-        error_response(fd, 503, "Service Unavailable");
-        return;
-    }
-
-    struct sockaddr_in addr;
-
-    memset(&addr, 0, sizeof(addr));
-
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(backend->port);
-
-    if (inet_pton(AF_INET, backend->host, &addr.sin_addr) != 1) {
-        close(soc);
-        error_response(fd, 503, "Service Unavailable");
-        return;
-    }
-
-    int result = connect(soc, (struct sockaddr *)&addr, sizeof(addr));
-
-    if (result < 0 && errno != EINPROGRESS) {
-        close(soc);
+    int connected = 0;
+    int soc = connect_nonblocking(backend->port, backend->host, &connected);
+    if (soc < 0) { // Means that failed
         record_backend_failure(backend);
         handle_backend_failure(fd, 503, "Service Unavailable");
         return;
     }
+    if (soc >= FD_SETSIZE) {
+        close(soc);
+        error_response(fd, 503, "Service Unavailable");
+        return;
+    }
+    // At this point could have instantly connected or still waiting
 
     client->backendfd = soc;
     client->backend = backend;
-
     backend->active_connections++;
-    client->attempt_deadline_ms = now_ms() + PER_ATTEMPT_TIMEOUT_MS;
-
-    if (result == 0)
+    client->attempt_deadline_ms = now_ms() + PER_ATTEMPT_TIMEOUT_MS; // Connect + sending + reading 
+    if (connected == 1) {
         client->state = SENDING_REQUEST;
-    else
+    }
+    else {
         client->state = CONNECTING_BACKEND;
-
+    }
     printf("[Request %s] Selected backend: %s:%d, active=%d\n",
            client->request_id, backend->host, backend->port, backend->active_connections);
 }
